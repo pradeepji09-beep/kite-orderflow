@@ -471,11 +471,11 @@
                 <span
                     style="display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #ffd600; box-shadow: 0 0 10px #ffd600;"></span>
                 <span
-                    style="color: #ffd600; font-weight: bold; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px;">Institutional
-                    Options Capital &amp; Orderflow Dashboard (₹ Crores)</span>
+                    style="color: #ffd600; font-weight: bold; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px;">Aggressive
+                    Options Flow &amp; Margin Equivalent Dashboard (₹ Crores)</span>
             </div>
             <div style="font-size: 11px; color: #8e8e93;">
-                <span>💡 Hover on any candle to inspect &bull; Mouse exit restores live forming bar</span>
+                <span>💡 All aggressive flow (no participant ID) &bull; Hover candle to inspect</span>
             </div>
         </div>
 
@@ -538,8 +538,9 @@
                         <span style="color: #8e8e93;">Candle Net: </span>
                         <span id="of-c-net-badge" style="font-weight: bold; color: #00e676;">+₹0.00 Cr</span>
                     </div>
-                    <div style="color: #8e8e93;">
-                        Writing Margin: CE ₹<span id="of-c-ce-margin"
+                    <div style="color: #8e8e93;"
+                        title="Assumes sell-side prints opened short at SPAN+Exposure margin; also includes long unwinding (LU)">
+                        Est. Sell Margin Equiv.: CE ₹<span id="of-c-ce-margin"
                             style="color: #ff9100; font-weight: bold;">0.0</span> Cr &bull; PE ₹<span
                             id="of-c-pe-margin" style="color: #00e5ff; font-weight: bold;">0.0</span> Cr
                     </div>
@@ -605,8 +606,9 @@
                         <span style="color: #8e8e93;">Day Net Flow: </span>
                         <span id="of-s-net-badge" style="font-weight: bold; color: #00e676;">+₹0.00 Cr</span>
                     </div>
-                    <div style="color: #8e8e93;">
-                        Margin Deployed: CE ₹<span id="of-s-ce-margin"
+                    <div style="color: #8e8e93;"
+                        title="Assumes sell-side prints opened short at SPAN+Exposure margin; also includes long unwinding (LU)">
+                        Est. Sell Margin Equiv.: CE ₹<span id="of-s-ce-margin"
                             style="color: #ff9100; font-weight: bold;">0.0</span> Cr &bull; PE ₹<span
                             id="of-s-pe-margin" style="color: #00e5ff; font-weight: bold;">0.0</span> Cr
                     </div>
@@ -624,11 +626,11 @@
                 <span
                     style="display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #00e5ff; box-shadow: 0 0 10px #00e5ff;"></span>
                 <span
-                    style="color: #00e5ff; font-weight: bold; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px;">Institutional
-                    Futures Capital &amp; Orderflow Dashboard (₹ Crores)</span>
+                    style="color: #00e5ff; font-weight: bold; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px;">Aggressive
+                    Futures Flow &amp; Margin Equivalent Dashboard (₹ Crores)</span>
             </div>
             <div style="font-size: 11px; color: #8e8e93;">
-                <span>💡 Aggressive Futures Buy (Ask) vs Sell (Bid) Turnover &amp; SPAN Margin</span>
+                <span>💡 All aggressive Futures Buy (Ask) vs Sell (Bid) Turnover &amp; Est. SPAN Margin</span>
             </div>
         </div>
 
@@ -687,8 +689,9 @@
                         <span style="color: #8e8e93;">Candle Net: </span>
                         <span id="fut-c-net-badge" style="font-weight: bold; color: #00e676;">+₹0.00 Cr</span>
                     </div>
-                    <div style="color: #8e8e93;">
-                        SPAN Margin: Buy ₹<span id="fut-c-buy-margin"
+                    <div style="color: #8e8e93;"
+                        title="Estimated SPAN margin equivalent for aggressive Ask/Bid turnover (includes position closes)">
+                        Est. Margin Equiv.: Buy ₹<span id="fut-c-buy-margin"
                             style="color: #00e676; font-weight: bold;">0.0</span> Cr &bull; Sell ₹<span
                             id="fut-c-sell-margin" style="color: #ff1744; font-weight: bold;">0.0</span> Cr
                     </div>
@@ -746,8 +749,9 @@
                         <span style="color: #8e8e93;">Day Net Flow: </span>
                         <span id="fut-s-net-badge" style="font-weight: bold; color: #00e676;">+₹0.00 Cr</span>
                     </div>
-                    <div style="color: #8e8e93;">
-                        Margin Deployed: Buy ₹<span id="fut-s-buy-margin"
+                    <div style="color: #8e8e93;"
+                        title="Estimated SPAN margin equivalent for aggressive Ask/Bid turnover (includes position closes)">
+                        Est. Margin Equiv.: Buy ₹<span id="fut-s-buy-margin"
                             style="color: #00e676; font-weight: bold;">0.0</span> Cr &bull; Sell ₹<span
                             id="fut-s-sell-margin" style="color: #ff1744; font-weight: bold;">0.0</span> Cr
                     </div>

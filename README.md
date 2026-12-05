@@ -47,17 +47,17 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
 - **Gamma Flip & Dealer Regime Banner**: Tracks live Spot relative to the zero-Gamma **Flip Level**, flagging `Pos GEX (Pin / Mean Revert)` vs `Neg GEX (Moves Extend / Run)`, **Exposure Weight (Above vs Below Spot)**, **Put/Call OI & PCR**, and **Strongest Support / Resistance Walls**.
 - **Per-Strike Anatomy**: Stacked Put OI vs Call OI bars with hatched **Intraday OI Δ**, `LB`/`SB`/`SC`/`LU` quadrant classification pills, vertical **`SPOT`** reference, dashed cyan **`⚡ FLIP`** marker, and **Top Buy / Top Sell** aggressive strikes.
 
-### 4. Institutional Options & Futures Capital Dashboards (in ₹ Crores)
+### 4. Aggressive Options & Futures Flow Dashboards (in ₹ Crores)
 
-![Institutional Options and Futures Capital Dashboards](assets/orderflow_dashboard.png)
+![Aggressive Options and Futures Flow Dashboards](assets/orderflow_dashboard.png)
 
-- Docked permanently beneath the 6-chart grid for both **Options** and **Futures** macro situational awareness:
-- **Options Capital Dashboard**:
-  - **Left Card (Active / Hovered Candle Flow)**: Dynamically binds to the crosshair hover timestamp across any of the 6 charts (and auto-reverts to `LIVE HH:MM` on mouse exit). Displays Call Buy vs Sell (₹ Cr), Put Buy vs Sell (₹ Cr), split ratio bars, Net Directional Flow ($[CE_{Buy} + PE_{Sell}] - [CE_{Sell} + PE_{Buy}]$ in ₹ Cr with Bullish %), and exchange SPAN writing margin deployed.
-  - **Right Card (Session Cumulative Context - Today)**: Aggregates full-day institutional options turnover in **₹ Crores**, total writing margin committed, Day Net Force, and overall sentiment badge.
-- **Futures Capital Dashboard (Below Options)**:
-  - **Left Card (Active / Hovered Candle Futures Flow)**: Displays aggressive Futures Buy (Ask) vs Sell (Bid) turnover in ₹ Cr & Lots, split ratio bar, candle Net Delta & OI Δ, 4-quadrant regime badge (`Long Buildup`, `Short Covering`, etc.), Candle Net Flow in ₹ Cr, and SPAN Margin deployed.
-  - **Right Card (Futures Session Cumulative Context - Today)**: Displays full-day aggressive Futures Buy vs Sell turnover in ₹ Cr & Lots, Day Net CVD & Day OI Δ, Day Net Flow (Bull % / Bear %), total SPAN Margin deployed, and session directional bias badge.
+- Docked beneath the charts for both **Options** and **Futures** aggressive orderflow context:
+- **Options Flow & Margin Equivalent Dashboard**:
+  - **Left Card (Active / Hovered Candle Flow)**: Dynamically binds to the crosshair hover timestamp across any of the 6 charts (and auto-reverts to `LIVE HH:MM` on mouse exit). Displays Call Buy vs Sell (₹ Cr), Put Buy vs Sell (₹ Cr), split ratio bars, Net Directional Flow ($[CE_{Buy} + PE_{Sell}] - [CE_{Sell} + PE_{Buy}]$ in ₹ Cr with Bullish %), and **estimated sell-side SPAN margin equivalent** (treating sell prints as fresh writes — see caveats below).
+  - **Right Card (Session Cumulative Context - Today)**: Aggregates full-day aggressive options turnover across all market participants in **₹ Crores**, estimated sell-side SPAN margin equivalent, Day Net Force, and overall flow bias badge.
+- **Futures Flow & Margin Equivalent Dashboard (Below Options)**:
+  - **Left Card (Active / Hovered Candle Futures Flow)**: Displays aggressive Futures Buy (Ask) vs Sell (Bid) turnover in ₹ Cr & Lots, split ratio bar, candle Net Delta & OI Δ, 4-quadrant regime badge (`Long Buildup`, `Short Covering`, etc.), Candle Net Flow in ₹ Cr, and estimated SPAN margin equivalent.
+  - **Right Card (Futures Session Cumulative Context - Today)**: Displays full-day aggressive Futures Buy vs Sell turnover in ₹ Cr & Lots, Day Net CVD & Day OI Δ, Day Net Flow (Bull % / Bear %), estimated SPAN margin equivalent, and session directional bias badge.
 
 ### 5. High-Performance Vectorized Architecture ($\le 50\text{ms}$ Latency) & Resilient Tick Streamer
 - Vectorized array processing completely eliminates slow Pandas row iterations.
@@ -184,18 +184,34 @@ kite_orderflow/
 
 ### 1. Buying vs. Selling Asymmetry
 In options trading:
-- **Option Buyers** commit only premium outlay ($\text{Lots} \times \text{LotSize} \times \text{LTP}$).
-- **Option Writers (Sellers)** must commit exchange **SPAN + Exposure Margin** (~₹1.30L/lot for NIFTY, ~₹1.40L for BANKNIFTY, ~₹1.20L for SENSEX).
+- **Aggressive Option Buying Flow** is valued at premium outlay ($\text{Lots} \times \text{LotSize} \times \text{LTP}$).
+- **Aggressive Option Selling Flow (Estimated Margin Equivalent)** prices sell-side volume at exchange **SPAN + Exposure Margin** (~₹1.30L/lot for NIFTY, ~₹1.40L for BANKNIFTY, ~₹1.20L for SENSEX) to represent the capital backing fresh option writing (see Measurement Limits below regarding long unwinding).
 
-The dashboard displays both actual cash outlay (Buying) and institutional margin deployed (Selling) strictly in **₹ Crores** ($₹1\text{ Cr} = 10,000,000$).
+The dashboard displays both actual premium turnover (Buying) and estimated SPAN margin equivalent (Selling) strictly in **₹ Crores** ($₹1\text{ Cr} = 10,000,000$).
 
 ### 2. Net Directional Flow Formula
 $$\text{Bullish Force} = CE_{\text{Buy Outlay}} + PE_{\text{Sell Outlay}}$$
 $$\text{Bearish Force} = PE_{\text{Buy Outlay}} + CE_{\text{Sell Outlay}}$$
 $$\mathbf{\text{Candle Net Flow}} = \mathbf{\text{Bullish Force}} - \mathbf{\text{Bearish Force}} \quad (\text{₹ Crores})$$
 
-- **Positive (Green)**: Call buyers and put writers overpowered the market $\to$ Upward institutional pressure.
-- **Negative (Red)**: Put buyers and call writers dominated $\to$ Downward institutional pressure.
+- **Positive (Green)**: Aggressive Call buying and Put selling dominated aggressive flow $\to$ Upward directional pressure.
+- **Negative (Red)**: Aggressive Put buying and Call selling dominated aggressive flow $\to$ Downward directional pressure.
+
+---
+
+## ⚠️ Measurement Limits & Data Caveats
+
+To avoid over-interpreting the live orderflow and capital panels, keep these two market-microstructure limits in mind:
+
+1. **Snapshot-Based Lee-Ready Approximation (Not Tick-by-Tick TBT)**:
+   - Zerodha Kite's `MODE_FULL` WebSocket pushes periodic **market snapshots**, not every individual exchange trade execution.
+   - Because `volume_traded` between two consecutive snapshots can contain several prints across multiple prices, [`_process_single_tick`](data_fetcher.py#L156) classifies the entire `vol_diff` using the latest snapshot's `last_price` against the *previous snapshot's* top-of-book `best_ask` / `best_bid`.
+   - This Lee-Ready approximation works reasonably well on **liquid ATM strikes** with tight 1-tick spreads, and becomes noticeably **noisier on thinner/wider-spread OTM strikes**.
+
+2. **All Aggressive Flow & Sell-Side Margin Assumption (No Participant ID)**:
+   - Nothing in the exchange tick feed reveals *who* traded (`Client`, `DII`, `FII`, or `Pro`). The footer flow panels measure **all aggressive market flow** across every participant combined—not isolated institutional desks.
+   - Sizing every sell-side (`bid`-hit) option print at full **SPAN + Exposure margin** assumes that every sell print opened a fresh short position, when in practice a sell-side print can equally be an existing long closing out (`Long Unwinding / profit-taking`).
+   - The only public breakdown by participant category (`Client`, `DII`, `FII`, `Pro`) is NSE's end-of-day **Participant-Wise Open Interest** report (`fao_participant_oi_DDMMYYYY.csv`), published after market close.
 
 ---
 
