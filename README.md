@@ -14,7 +14,7 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
 
 ![Kite Institutional Orderflow Terminal](assets/terminal_overview.png)
 
-*Complete Live Terminal Interface: Dual-Column 6-chart split grid tracking Spot Smart Money Concepts (OB/FVG), Options CVD, ATM ±3 Options OI, Futures Orderflow Absorptions, and the docked Institutional Options Capital Dashboard in ₹ Crores.*
+*Live Terminal Overview: Auto-expanded Spot (SMC + Session VWAP + Gamma Flip & Net GEX Strip + TPO/Volume Profiles) and Futures (Orderflow Absorptions + Futures VWAP) charts paired with restorable subchart controls and the **Strike Open Interest, Orderflow & Gamma Flip Board** directly below.*
 
 ---
 
@@ -24,20 +24,30 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
 - Evaluates Level 2 market depth and tick trade prices to infer **Aggressive Buyers** (hitting the Ask) vs. **Aggressive Sellers** (dumping at the Bid).
 - Computes tick-by-tick Delta Volume and aggregates into synchronized candlestick bars (1M, 5M, 15M, 1H, 4H).
 
-### 2. Dual-Column Institutional Split Terminal
+### 2. Dual-Column Institutional Split Terminal & Overlays
 
 ![Dual Column Charts](assets/charts_dual_column.png)
 
-- **Left Column (Spot & Dynamic Options Flow)**:
-  - **Spot Candlestick Chart**: Multi-timeframe SMC Order Blocks & Fair Value Gaps (5M, 15M, 1H, 4H), swing pivots, and institutional iceberg markers.
+- **Left Column (Spot, VWAP, GEX & Dynamic Options Flow)**:
+  - **Spot Candlestick Chart**: Multi-timeframe SMC Order Blocks & Fair Value Gaps (5M, 15M, 1H, 4H), **Session VWAP** (`VWAP: ON`), **VWAP-style Gamma Flip Line & Signed Net GEX Strip** (`⚡ GEX/Flip: ON`), **TPO & Volume Profile** levels (`Profiles: ON`), and institutional iceberg markers.
   - **Combined Options CVD Chart**: CE Buy CVD (Electric Green), PE Buy CVD (Electric Magenta), CE Sell CVD / Resistance (Laser Red), PE Sell CVD / Support (Electric Cyan), and Net Options CVD (Gold).
   - **Dynamic ATM $\pm 3$ Options OI Change**: Bar-by-bar OI additions and unwinding in standardized **Lots** with 4-quadrant regime classification (`[Long Buildup]`, `[Short Buildup]`, `[Long Unwinding]`, `[Short Covering]`).
 - **Right Column (Futures Orderflow & OI)**:
-  - **Futures Candlestick Chart**: Direct orderflow patterns: `🧊 ABS` (Absorptions), `EXH` (Exhaustions), `DIV` (CVD Divergences), and `⚡ +OI` (Rapid OI surges $\ge 2.0\sigma$).
+  - **Futures Candlestick Chart**: **Futures Session VWAP**, **TPO & Volume Profiles**, and direct orderflow patterns: `🧊 ABS` (Absorptions), `EXH` (Exhaustions), `DIV` (CVD Divergences), and `⚡ +OI` (Rapid OI surges $\ge 2.0\sigma$).
   - **Futures CVD Chart**: Net Futures CVD, Buy CVD, Sell CVD, and bar delta with 3x SMA neon glow.
   - **Futures OI Change**: Bar-by-bar Open Interest expansion/liquidation in standardized lots with cumulative OI trend.
+- **Dynamic Subchart Layout (`Inline` / `Below` / `Hidden`)**:
+  - Toggle subcharts (`Options CVD`, `Options OI Δ`, `Futures CVD`, `Futures OI Δ`) inline below their parent charts, docked in a full-width strip underneath, or hidden completely—automatically expanding the Spot and Futures chart heights.
 
-### 3. Institutional Options & Futures Capital Dashboards (in ₹ Crores)
+### 3. Strike Open Interest, Orderflow & Gamma Flip Board
+
+![Strike OI, Orderflow and Gamma Flip Board](assets/strike_oi_gex_board.png)
+
+- **Crosshair-Synchronized Across Every Loaded Session**: Hovers seamlessly over any historical or live candle (`LIVE HH:MM`) via `strike_oi_frames` to replay exact **ATM $\pm 8$** strike positioning bar by bar.
+- **Gamma Flip & Dealer Regime Banner**: Tracks live Spot relative to the zero-Gamma **Flip Level**, flagging `Pos GEX (Pin / Mean Revert)` vs `Neg GEX (Moves Extend / Run)`, **Exposure Weight (Above vs Below Spot)**, **Put/Call OI & PCR**, and **Strongest Support / Resistance Walls**.
+- **Per-Strike Anatomy**: Stacked Put OI vs Call OI bars with hatched **Intraday OI Δ**, `LB`/`SB`/`SC`/`LU` quadrant classification pills, vertical **`SPOT`** reference, dashed cyan **`⚡ FLIP`** marker, and **Top Buy / Top Sell** aggressive strikes.
+
+### 4. Institutional Options & Futures Capital Dashboards (in ₹ Crores)
 
 ![Institutional Options and Futures Capital Dashboards](assets/orderflow_dashboard.png)
 
@@ -49,11 +59,12 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
   - **Left Card (Active / Hovered Candle Futures Flow)**: Displays aggressive Futures Buy (Ask) vs Sell (Bid) turnover in ₹ Cr & Lots, split ratio bar, candle Net Delta & OI Δ, 4-quadrant regime badge (`Long Buildup`, `Short Covering`, etc.), Candle Net Flow in ₹ Cr, and SPAN Margin deployed.
   - **Right Card (Futures Session Cumulative Context - Today)**: Displays full-day aggressive Futures Buy vs Sell turnover in ₹ Cr & Lots, Day Net CVD & Day OI Δ, Day Net Flow (Bull % / Bear %), total SPAN Margin deployed, and session directional bias badge.
 
-### 4. High-Performance Vectorized Architecture ($\le 50\text{ms}$ Latency)
+### 5. High-Performance Vectorized Architecture ($\le 50\text{ms}$ Latency) & Resilient Tick Streamer
 - Vectorized array processing completely eliminates slow Pandas row iterations.
+- Hardened `data_fetcher.py` & `backend_server.py` sanitizer: zeros the startup volume baseline, enforces strict monotonic cumulative volume across reconnections/overlapping streams, zeroes `>10s` blackout reconnect volume spikes, dynamically expands `ATM ±10` subscriptions intraday, and runs an active `10s/15s/30s` WebSocket stall watchdog.
 - Dedicated asynchronous worker continuously drains WebSocket ticks and pre-computes frames in memory.
-- Instant sub-50ms JSON responses prevent browser freeze and request queuing.
-- Lockstep 6-chart crosshair and logical range drag/pan synchronization.
+- Instant `Response` JSON serialization (`orjson` / `json.dumps`) keeps responses sub-50ms and prevents browser queuing.
+- Lockstep 6-chart crosshair, VWAP/GEX overlay, and logical range drag/pan synchronization.
 
 ---
 
@@ -69,16 +80,17 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
                       ┌────────────────────────────┐
                       │      data_fetcher.py       │
                       │  • Lee-Ready Aggressor     │
-                      │  • 5-Level Depth Flatten   │
-                      │  • Batch CSV Archiver      │
+                      │  • Monotonic/Spike Guard   │
+                      │  • Dynamic ATM Expansion   │
+                      │  • 10s/15s/30s Watchdog    │
                       └──────┬──────────────┬──────┘
        Flushes to CSV files  │              │ Broadcasts on ws://localhost:8765
                              ▼              ▼
                      ┌──────────────┐┌────────────────────────────┐
                      │ data/{index} ││     backend_server.py      │
                      │  Tick Files  ││  • Vectorized Resampling   │
-                     └──────┬───────┘│  • Sub-50ms JSON Cache     │
-                            │        │  • SMC & OF Math Engine    │
+                     └──────┬───────┘│  • VWAP, GEX & Flip Engine │
+                            │        │  • Strike OI / SMC Engine  │
                             └───────►│  • Flask REST API (:8050)  │
                                      └─────────────┬──────────────┘
                                                    │ Serves Web App & API
@@ -161,8 +173,9 @@ kite_orderflow/
 ├── README.md                 # Project documentation
 ├── templates/
 │   └── index.html            # TradingView Dual-Column Split Terminal UI
-└── static/
-    └── app.js                # Frontend client logic & chart synchronization
+├── static/
+│   └── app.js                # Frontend client logic, VWAP/GEX & Strike Board
+└── assets/                   # README screenshots & terminal UI previews
 ```
 
 ---

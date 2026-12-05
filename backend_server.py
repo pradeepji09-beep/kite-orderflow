@@ -5,7 +5,7 @@ import re
 import time
 import numpy as np
 import pandas as pd
-from flask import Flask, jsonify, render_template
+from flask import Flask, jsonify, render_template, Response
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import plotly.utils
@@ -31,14 +31,73 @@ from smc_orderflow_indicators import (
 
 LIVE_TICKS = {}
 tick_queue = queue.Queue()
+LAST_WS_VOL = {}
+LAST_WS_TS = {}
+ws_state_lock = threading.Lock()
+
+def sanitize_raw_tick_df(df_chunk):
+    """Removes stale lower-volume ticks from overlapping WS streams and zeroes blackout reconnect spikes."""
+    if df_chunk is None or df_chunk.empty or 'volume' not in df_chunk.columns or 'symbol' not in df_chunk.columns:
+        return df_chunk
+    df_chunk = df_chunk.sort_values('timestamp')
+    df_chunk['volume'] = pd.to_numeric(df_chunk['volume'], errors='coerce').fillna(0)
+    cummax_vol = df_chunk.groupby('symbol', sort=False)['volume'].cummax()
+    df_chunk = df_chunk[df_chunk['volume'] >= cummax_vol].copy()
+    if df_chunk.empty:
+        return df_chunk
+    clean_diff = df_chunk.groupby('symbol', sort=False)['volume'].diff().fillna(0).clip(lower=0)
+    dt_gap = df_chunk.groupby('symbol', sort=False)['timestamp'].diff().dt.total_seconds().fillna(0)
+    is_fut = df_chunk['symbol'].astype(str).str.contains('FUT', na=False)
+    is_spike = (
+        (is_fut & (clean_diff > 40000))
+        | (is_fut & (clean_diff > 25000) & (dt_gap > 5.0))
+        | ((~is_fut) & (clean_diff > 1000000))
+        | ((~is_fut) & (clean_diff > 500000) & (dt_gap > 10.0))
+    )
+    if 'buy_vol' in df_chunk.columns:
+        orig_buy = pd.to_numeric(df_chunk['buy_vol'], errors='coerce').fillna(0) > 0
+        df_chunk['buy_vol'] = np.where((~is_spike) & orig_buy, clean_diff, 0).astype(np.int64)
+    if 'sell_vol' in df_chunk.columns:
+        orig_sell = pd.to_numeric(df_chunk['sell_vol'], errors='coerce').fillna(0) > 0
+        df_chunk['sell_vol'] = np.where((~is_spike) & orig_sell, clean_diff, 0).astype(np.int64)
+    if 'tick_vol_diff' in df_chunk.columns:
+        df_chunk['tick_vol_diff'] = clean_diff.astype(np.int64)
+    return df_chunk
 
 def ws_worker_thread():
     while True:
         try:
             msg = tick_queue.get()
             ticks = json.loads(msg)
+            now_epoch = time.time()
             for t in ticks:
                 sym = t['symbol']
+                vol = int(t.get('volume', 0) or 0)
+                with ws_state_lock:
+                    prev_v = LAST_WS_VOL.get(sym)
+                    prev_ts = LAST_WS_TS.get(sym, now_epoch)
+                    if prev_v is not None:
+                        if vol < prev_v:
+                            continue
+                        clean_diff = vol - prev_v
+                        dt_gap = now_epoch - prev_ts
+                        is_fut = 'FUT' in sym
+                        is_spike = (
+                            (is_fut and clean_diff > 40000)
+                            or (is_fut and clean_diff > 25000 and dt_gap > 5.0)
+                            or ((not is_fut) and clean_diff > 1000000)
+                            or ((not is_fut) and clean_diff > 500000 and dt_gap > 10.0)
+                        )
+                        if is_spike or clean_diff <= 0:
+                            t['buy_vol'] = 0
+                            t['sell_vol'] = 0
+                        else:
+                            t['buy_vol'] = clean_diff if (t.get('buy_vol', 0) or 0) > 0 else 0
+                            t['sell_vol'] = clean_diff if (t.get('sell_vol', 0) or 0) > 0 else 0
+                        t['tick_vol_diff'] = clean_diff
+                    LAST_WS_VOL[sym] = vol
+                    LAST_WS_TS[sym] = now_epoch
+
                 idx = "sensex" if "SENSEX" in sym or sym.startswith("BSE:") else "banknifty" if "BANK" in sym else "nifty" if "NIFTY" in sym else "stocks"
                 if idx not in LIVE_TICKS:
                     LIVE_TICKS[idx] = []
@@ -634,7 +693,8 @@ def load_tick_data(index_name):
                                     df_chunk.set_index('timestamp', inplace=True)
                                     df_chunk = df_chunk.between_time('09:15', '15:30')
                                     if not df_chunk.empty:
-                                        df_chunk = backfill_missing_morning_data(df_chunk.reset_index()).set_index('timestamp')
+                                        df_chunk = sanitize_raw_tick_df(df_chunk.reset_index())
+                                        df_chunk = backfill_missing_morning_data(df_chunk).set_index('timestamp')
                                         spot_mask = df_chunk['symbol'] == spot_sym
                                         sp_res = df_chunk.loc[spot_mask].resample('1Min').agg({'ltp': 'last'}).dropna().reset_index()
                                         sp_res['symbol'] = spot_sym
@@ -666,6 +726,7 @@ def load_tick_data(index_name):
                                     df_chunk.set_index('timestamp', inplace=True)
                                     df_chunk = df_chunk.between_time('09:15', '15:30').reset_index()
                                     if not df_chunk.empty:
+                                        df_chunk = sanitize_raw_tick_df(df_chunk)
                                         df_chunk = backfill_missing_morning_data(df_chunk)
                                         local_dfs.append(df_chunk)
                             break
@@ -2180,6 +2241,209 @@ def compute_profile_levels(spot_df, fut_df, index_name, timeframe='5Min'):
         print(f"Error computing profile levels: {e}")
         return {}
 
+def compute_strike_oi_frames(opts_res, ohlc, step, lot_size):
+    """
+    Computes per-timestamp, per-strike Open Interest, Intraday OI Change, Buy/Sell Orderflow,
+    4-Quadrant OI Action tags (LB/SB/SC/LU), Above/Below Spot OI Weights, and Black-Scholes Gamma Flip
+    for all trading sessions present in both ohlc and opts_res.
+    """
+    if opts_res is None or opts_res.empty or ohlc is None or ohlc.empty:
+        return {}
+    try:
+        ohlc_dates = set(ohlc.index.date)
+        opt_dates = set(opts_res['date'].dropna().unique())
+        active_dates = sorted(ohlc_dates & opt_dates)
+        if not active_dates:
+            return {}
+
+        def _quad_tags(d_row, up_row, b_row, s_row):
+            tags = []
+            for j in range(len(d_row)):
+                dv = d_row[j]
+                is_buy = (b_row[j] > s_row[j]) or (b_row[j] == s_row[j] and up_row[j])
+                if dv >= 0:
+                    tags.append("LB" if is_buy else "SB")
+                else:
+                    tags.append("SC" if is_buy else "LU")
+            return tags
+
+        frames = {}
+
+        for day_dt in active_dates:
+            day_ohlc = ohlc[ohlc.index.date == day_dt]
+            if day_ohlc.empty:
+                continue
+            day_ts = day_ohlc.index
+
+            t_opts = opts_res[(opts_res['date'] == day_dt) & opts_res['strike'].notna()].copy()
+            if t_opts.empty:
+                continue
+
+            grp = t_opts.groupby(['timestamp', 'strike', 'opt_type'], as_index=False).agg(
+                oi=('oi', 'last'),
+                buy_vol=('buy_vol', 'sum'),
+                sell_vol=('sell_vol', 'sum'),
+                opt_open=('opt_open', 'first'),
+                opt_close=('opt_close', 'last')
+            )
+
+            ce_df = grp[grp['opt_type'] == 'CE']
+            pe_df = grp[grp['opt_type'] == 'PE']
+            if ce_df.empty or pe_df.empty:
+                continue
+
+            all_strikes = sorted(grp['strike'].unique().tolist())
+            if not all_strikes:
+                continue
+
+            def _build_mats(sub_df):
+                oi_m = sub_df.pivot(index='timestamp', columns='strike', values='oi').reindex(index=day_ts, columns=all_strikes).ffill().fillna(0.0)
+                open_oi_s = oi_m.replace(0.0, np.nan).bfill().iloc[0].fillna(0.0)
+                bar_d_m = oi_m.diff().fillna(0.0)
+                ses_d_m = oi_m.sub(open_oi_s, axis=1)
+
+                buy_m = sub_df.pivot(index='timestamp', columns='strike', values='buy_vol').reindex(index=day_ts, columns=all_strikes).fillna(0.0)
+                sell_m = sub_df.pivot(index='timestamp', columns='strike', values='sell_vol').reindex(index=day_ts, columns=all_strikes).fillna(0.0)
+                cum_buy_m = buy_m.cumsum()
+                cum_sell_m = sell_m.cumsum()
+
+                close_m = sub_df.pivot(index='timestamp', columns='strike', values='opt_close').reindex(index=day_ts, columns=all_strikes).ffill().fillna(0.0)
+                open_m = sub_df.pivot(index='timestamp', columns='strike', values='opt_open').reindex(index=day_ts, columns=all_strikes).ffill().fillna(0.0)
+                day_open_px = open_m.replace(0.0, np.nan).bfill().iloc[0].fillna(0.0)
+                bar_up = close_m >= open_m
+                ses_up = close_m.ge(day_open_px, axis=1)
+                return oi_m, bar_d_m, ses_d_m, buy_m, sell_m, cum_buy_m, cum_sell_m, close_m, bar_up, ses_up
+
+            ce_oi_m, ce_bd_m, ce_sd_m, ce_b_m, ce_s_m, ce_cb_m, ce_cs_m, ce_cl_m, ce_bup_m, ce_sup_m = _build_mats(ce_df)
+            pe_oi_m, pe_bd_m, pe_sd_m, pe_b_m, pe_s_m, pe_cb_m, pe_cs_m, pe_cl_m, pe_bup_m, pe_sup_m = _build_mats(pe_df)
+
+            strikes_all_arr = np.array(all_strikes, dtype=np.float64)
+            spot_arr = day_ohlc['close'].values.astype(np.float64)
+
+            ce_oi_np = (ce_oi_m.values / lot_size).round().astype(np.int64)
+            pe_oi_np = (pe_oi_m.values / lot_size).round().astype(np.int64)
+            ce_bd_np = (ce_bd_m.values / lot_size).round().astype(np.int64)
+            pe_bd_np = (pe_bd_m.values / lot_size).round().astype(np.int64)
+            ce_sd_np = (ce_sd_m.values / lot_size).round().astype(np.int64)
+            pe_sd_np = (pe_sd_m.values / lot_size).round().astype(np.int64)
+
+            ce_b_np = (ce_b_m.values / lot_size).round().astype(np.int64)
+            ce_s_np = (ce_s_m.values / lot_size).round().astype(np.int64)
+            pe_b_np = (pe_b_m.values / lot_size).round().astype(np.int64)
+            pe_s_np = (pe_s_m.values / lot_size).round().astype(np.int64)
+
+            ce_cb_np = (ce_cb_m.values / lot_size).round().astype(np.int64)
+            ce_cs_np = (ce_cs_m.values / lot_size).round().astype(np.int64)
+            pe_cb_np = (pe_cb_m.values / lot_size).round().astype(np.int64)
+            pe_cs_np = (pe_cs_m.values / lot_size).round().astype(np.int64)
+
+            ce_cl_np = ce_cl_m.values
+            pe_cl_np = pe_cl_m.values
+            ce_bup_np = ce_bup_m.values
+            pe_bup_np = pe_bup_m.values
+            ce_sup_np = ce_sup_m.values
+            pe_sup_np = pe_sup_m.values
+
+            n_rows = len(day_ts)
+            for i in range(n_rows):
+                t_sec = str(int(day_ts[i].timestamp()))
+                sp = float(spot_arr[i])
+                atm_k = round(sp / step) * step
+                win_mask = np.abs(strikes_all_arr - atm_k) <= (7 * step)
+                if not win_mask.any():
+                    win_mask = np.ones(len(strikes_all_arr), dtype=bool)
+
+                k_win = strikes_all_arr[win_mask]
+                co = ce_oi_np[i, win_mask]
+                po = pe_oi_np[i, win_mask]
+                cbd = ce_bd_np[i, win_mask]
+                pbd = pe_bd_np[i, win_mask]
+                csd = ce_sd_np[i, win_mask]
+                psd = pe_sd_np[i, win_mask]
+                cb = ce_b_np[i, win_mask]
+                cs = ce_s_np[i, win_mask]
+                pb = pe_b_np[i, win_mask]
+                ps = pe_s_np[i, win_mask]
+                ccb = ce_cb_np[i, win_mask]
+                ccs = ce_cs_np[i, win_mask]
+                pcb = pe_cb_np[i, win_mask]
+                pcs = pe_cs_np[i, win_mask]
+
+                cq = _quad_tags(cbd, ce_bup_np[i, win_mask], cb, cs)
+                pq = _quad_tags(pbd, pe_bup_np[i, win_mask], pb, ps)
+                csq = _quad_tags(csd, ce_sup_np[i, win_mask], ccb, ccs)
+                psq = _quad_tags(psd, pe_sup_np[i, win_mask], pcb, pcs)
+
+                atm_idx = int(np.argmin(np.abs(strikes_all_arr - atm_k)))
+                straddle_px = float(ce_cl_np[i, atm_idx] + pe_cl_np[i, atm_idx])
+                sig_sq_t = float(np.clip(straddle_px / (0.79788 * sp), 0.004, 0.08)) if (straddle_px > 0 and sp > 0) else 0.012
+
+                s_grid = np.linspace(k_win[0], k_win[-1], 41)
+                d1_mat = (np.log(s_grid[:, None] / k_win[None, :]) + 0.5 * (sig_sq_t ** 2)) / sig_sq_t
+                oi_net_diff = (co - po).astype(np.float64)
+                gex_curve = np.sum(oi_net_diff[None, :] * np.exp(-0.5 * (d1_mat ** 2)), axis=1)
+
+                d1_spot = (np.log(sp / k_win) + 0.5 * (sig_sq_t ** 2)) / sig_sq_t
+                gex_spot = float(np.sum(oi_net_diff * np.exp(-0.5 * (d1_spot ** 2))))
+
+                flip_val = None
+                best_dist = float('inf')
+                for g_i in range(len(gex_curve) - 1):
+                    g1, g2 = gex_curve[g_i], gex_curve[g_i + 1]
+                    if g1 == 0.0 or (g1 < 0 < g2) or (g1 > 0 > g2):
+                        frac = abs(g1) / (abs(g1) + abs(g2)) if (abs(g1) + abs(g2)) > 0 else 0.5
+                        cross_s = float(s_grid[g_i] + frac * (s_grid[g_i + 1] - s_grid[g_i]))
+                        if abs(cross_s - sp) < best_dist:
+                            best_dist = abs(cross_s - sp)
+                            flip_val = round(cross_s, 1)
+
+                abv_m = strikes_all_arr > sp
+                bel_m = strikes_all_arr < sp
+                tot_oi_all = ce_oi_np[i] + pe_oi_np[i]
+                tot_sd_all = ce_sd_np[i] + pe_sd_np[i]
+
+                abv_oi = int(tot_oi_all[abv_m].sum())
+                bel_oi = int(tot_oi_all[bel_m].sum())
+                tot_ab_bel = abv_oi + bel_oi
+                abv_pct = round((abv_oi / tot_ab_bel) * 100.0, 1) if tot_ab_bel > 0 else 50.0
+                bel_pct = round(100.0 - abv_pct, 1)
+                abv_chg = int(tot_sd_all[abv_m].sum())
+                bel_chg = int(tot_sd_all[bel_m].sum())
+
+                frames[t_sec] = {
+                    "sp": round(sp, 1),
+                    "fl": flip_val,
+                    "gx": 1 if gex_spot >= 0 else -1,
+                    "gv": round(gex_spot, 1),
+                    "ap": abv_pct,
+                    "bp": bel_pct,
+                    "ac": abv_chg,
+                    "bc": bel_chg,
+                    "k": [int(x) for x in k_win],
+                    "co": co.tolist(),
+                    "po": po.tolist(),
+                    "cbd": cbd.tolist(),
+                    "pbd": pbd.tolist(),
+                    "csd": csd.tolist(),
+                    "psd": psd.tolist(),
+                    "cb": cb.tolist(),
+                    "cs": cs.tolist(),
+                    "pb": pb.tolist(),
+                    "ps": ps.tolist(),
+                    "ccb": ccb.tolist(),
+                    "ccs": ccs.tolist(),
+                    "pcb": pcb.tolist(),
+                    "pcs": pcs.tolist(),
+                    "cq": cq,
+                    "pq": pq,
+                    "csq": csq,
+                    "psq": psq
+                }
+        return frames
+    except Exception as ex:
+        print(f"Error computing strike_oi_frames: {ex}")
+        return {}
+
 def generate_tv_json(df, symbol, index_name, timeframe):
     tf_lower = str(timeframe).lower()
     if tf_lower in ['1m', '1min']:
@@ -2235,6 +2499,7 @@ def generate_tv_json(df, symbol, index_name, timeframe):
     
     iceberg_bear_map = {}
     iceberg_bull_map = {}
+    strike_oi_frames = {}
     
     if not opts_df.empty and 'buy_vol' in opts_df.columns:
         opts_df.set_index('timestamp', inplace=True)
@@ -2285,6 +2550,7 @@ def generate_tv_json(df, symbol, index_name, timeframe):
         opts_res['atm'] = (opts_res['spot_close'] / step).round() * step
         opts_res['is_target'] = abs(opts_res['strike'] - opts_res['atm']) <= (3 * step)
         
+        strike_oi_frames = compute_strike_oi_frames(opts_res, ohlc, step, lot_size)
         target_opts = opts_res[opts_res['is_target']].copy()
         
         # --- Iceberg Order Absorption Detection on Derivative Options ("Second Ticker") ---
@@ -3206,6 +3472,8 @@ def generate_tv_json(df, symbol, index_name, timeframe):
     # --- FUTURES PROCESSING (Candles, CVD, OI, Orderflow Concepts) ---
     fut_df = df[df['symbol'].str.contains("FUT", regex=True, na=False)].copy()
     fut_candles = []
+    fut_vwap_data = []
+    fut_vwap_vol_s = pd.Series(dtype=np.float64)
     fut_delta_data = []
     fut_cvd_data = []
     fut_buy_cvd_data = []
@@ -3223,6 +3491,23 @@ def generate_tv_json(df, symbol, index_name, timeframe):
             fut_buy_vol = fut_df['buy_vol'].resample(timeframe).sum().reindex(fut_ohlc.index).fillna(0)
             fut_sell_vol = fut_df['sell_vol'].resample(timeframe).sum().reindex(fut_ohlc.index).fillna(0)
             fut_tot_vol = fut_buy_vol + fut_sell_vol
+
+            # Daily Session Futures VWAP (resets at 09:15; prefers cumulative exchange volume diff with buy+sell fallback)
+            if 'volume' in fut_df.columns:
+                fut_cum_vol_s = fut_df['volume'].resample(timeframe).last().reindex(fut_ohlc.index).ffill()
+                fut_diff_vol = fut_cum_vol_s.groupby(fut_ohlc.index.date).diff().fillna(0.0).clip(lower=0.0)
+                fut_vwap_vol_arr = np.where(fut_diff_vol.values > 0, fut_diff_vol.values, fut_tot_vol.values)
+            else:
+                fut_vwap_vol_arr = fut_tot_vol.values
+            fut_vwap_vol_s = pd.Series(fut_vwap_vol_arr, index=fut_ohlc.index, dtype=np.float64)
+            fut_tp_s = (fut_ohlc['high'] + fut_ohlc['low'] + fut_ohlc['close']) / 3.0
+            fut_cum_pv = (fut_tp_s * fut_vwap_vol_s).groupby(fut_ohlc.index.date).cumsum()
+            fut_cum_v = fut_vwap_vol_s.groupby(fut_ohlc.index.date).cumsum()
+            fut_vwap_s = pd.Series(
+                np.where(fut_cum_v.values > 0, fut_cum_pv.values / fut_cum_v.values, fut_tp_s.values),
+                index=fut_ohlc.index,
+                dtype=np.float64
+            )
             fut_buy_lots = (fut_buy_vol / lot_size).round()
             fut_sell_lots = (fut_sell_vol / lot_size).round()
             fut_net_delta = fut_buy_lots - fut_sell_lots
@@ -3479,6 +3764,8 @@ def generate_tv_json(df, symbol, index_name, timeframe):
                     "signal": sig_tag,
                     "signal_col": sig_col
                 })
+                fv_val = float(fut_vwap_s.loc[dt]) if dt in fut_vwap_s.index else float(row['close'])
+                fut_vwap_data.append({"time": t_sec, "value": round(fv_val, 2)})
 
                 fut_delta_data.append({
                     "time": t_sec,
@@ -3652,9 +3939,26 @@ def generate_tv_json(df, symbol, index_name, timeframe):
             "bias_col": bias_col
         }
 
+    # Daily Session Spot VWAP (Spot Typical Price weighted by Futures traded volume, resetting daily)
+    spot_vwap_data = []
+    if not ohlc.empty:
+        spot_tp_s = (ohlc['high'] + ohlc['low'] + ohlc['close']) / 3.0
+        spot_vol_s = fut_vwap_vol_s.reindex(ohlc.index).fillna(0.0) if not fut_vwap_vol_s.empty else pd.Series(0.0, index=ohlc.index)
+        opt_vol_s = (buy_lots + sell_lots).reindex(ohlc.index).fillna(0.0) * lot_size
+        spot_vol_s = pd.Series(np.where(spot_vol_s.values > 0, spot_vol_s.values, opt_vol_s.values), index=ohlc.index, dtype=np.float64)
+        spot_vol_s = pd.Series(np.where(spot_vol_s.values > 0, spot_vol_s.values, 1.0), index=ohlc.index, dtype=np.float64)
+        s_cum_pv = (spot_tp_s * spot_vol_s).groupby(ohlc.index.date).cumsum()
+        s_cum_v = spot_vol_s.groupby(ohlc.index.date).cumsum()
+        spot_vwap_s = s_cum_pv / s_cum_v
+        spot_vwap_data = [
+            {"time": int(dt.timestamp()), "value": round(float(val), 2)}
+            for dt, val in spot_vwap_s.items()
+        ]
+
     latest_timestamp_str = str(ohlc.index[-1].strftime("%d %b %H:%M")) if not ohlc.empty else ""
     return json.dumps({
         "candles": candles,
+        "spot_vwap": spot_vwap_data,
         "delta": delta_data,
         "buy_delta": buy_delta_data,
         "sell_delta": sell_delta_data,
@@ -3677,6 +3981,7 @@ def generate_tv_json(df, symbol, index_name, timeframe):
         "pe_oi_cum": pe_oi_cum_data,
         "session_orderflow": session_of_summary,
         "session_futures_orderflow": session_fut_summary,
+        "strike_oi_frames": strike_oi_frames,
         "smc_zones": smc_zones,
         "profile_levels": profile_levels,
         "markers": markers,
@@ -3690,6 +3995,7 @@ def generate_tv_json(df, symbol, index_name, timeframe):
         "data_mode": "LIVE" if LIVE_WS_CONNECTED else "HISTORICAL",
         "last_date": latest_timestamp_str,
         "fut_candles": fut_candles,
+        "fut_vwap": fut_vwap_data,
         "fut_markers": fut_markers,
         "fut_delta": fut_delta_data,
         "fut_cvd": fut_cvd_data,
@@ -3744,7 +4050,7 @@ def get_tv_chart(index_name, symbol, timeframe):
             cached_time, cached_json = entry
             # Return cached JSON if generated within the last 15.0 seconds
             if time.time() - cached_time < 15.0:
-                return cached_json
+                return Response(cached_json, mimetype='application/json')
             
     result_json = generate_tv_json(df, symbol, index_name, timeframe)
     
@@ -3753,7 +4059,7 @@ def get_tv_chart(index_name, symbol, timeframe):
             TV_JSON_CACHE.clear()
         TV_JSON_CACHE[cache_key] = (time.time(), result_json)
         
-    return result_json
+    return Response(result_json, mimetype='application/json')
 
 @app.route("/api/chart/<index_name>/<symbol>/<timeframe>")
 def get_chart(index_name, symbol, timeframe):

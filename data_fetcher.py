@@ -55,8 +55,12 @@ LAST_TICK_TIME = time.time()
 token_to_symbol = {}
 token_to_index = {}  # Maps token -> "nifty", "banknifty", or "sensex"
 
-# Keep track of previous ticks to calculate delta volume
+# Keep track of previous ticks to calculate delta volume cleanly across restarts/gaps
 prev_ticks = {}
+ticks_lock = threading.Lock()
+instruments_cache = {}
+index_meta = {}
+MAX_GAP_FOR_FLOW_SEC = 10.0
 
 # CSV Writer Queue
 csv_queue = queue.Queue()
@@ -137,84 +141,124 @@ async def start_websocket_server():
     async with websockets.serve(ws_handler, config.WS_HOST, config.WS_PORT, ping_interval=20, ping_timeout=20, max_size=None):
         await asyncio.Future()
 
+def get_cached_instruments(kite, segment):
+    if segment not in instruments_cache:
+        instruments_cache[segment] = kite.instruments(segment)
+    return instruments_cache[segment]
+
+def reset_prev_tick_depths():
+    """Clears stale depth snapshots on socket drop/reconnect while preserving monotonic volume baselines."""
+    with ticks_lock:
+        for entry in prev_ticks.values():
+            entry['depth'] = None
+            entry['ts'] = 0.0
+
+def _process_single_tick(tick, now, now_epoch):
+    """Sanitizes cumulative volume diffs against startup/blackout spikes and flattens 5-level depth."""
+    token = tick['instrument_token']
+    symbol = token_to_symbol.get(token, str(token))
+
+    ltp = float(tick.get('last_price', 0) or 0)
+    if ltp <= 0:
+        return None
+
+    volume = int(tick.get('volume_traded', 0) or 0)
+    depth = tick.get('depth', {})
+
+    tick_vol_diff = 0
+    buy_vol = 0
+    sell_vol = 0
+
+    with ticks_lock:
+        prev_entry = prev_ticks.get(token)
+        if prev_entry is not None:
+            prev_vol = prev_entry['volume']
+            if volume < prev_vol:
+                # Reject stale/out-of-order lower-volume tick from delayed stream
+                return None
+
+            vol_diff = volume - prev_vol
+            dt_gap = now_epoch - prev_entry['ts'] if prev_entry['ts'] > 0 else float('inf')
+            is_fut = 'FUT' in symbol
+            is_gap_or_spike = (
+                (dt_gap > MAX_GAP_FOR_FLOW_SEC)
+                or (is_fut and vol_diff > 40000)
+                or (is_fut and vol_diff > 25000 and dt_gap > 5.0)
+                or ((not is_fut) and vol_diff > 1000000)
+                or ((not is_fut) and vol_diff > 500000 and dt_gap > MAX_GAP_FOR_FLOW_SEC)
+            )
+
+            prev_depth = prev_entry.get('depth')
+            if vol_diff > 0 and not is_gap_or_spike and prev_depth:
+                tick_vol_diff = vol_diff
+                prev_asks = prev_depth.get('sell', [])
+                prev_bids = prev_depth.get('buy', [])
+
+                best_ask = prev_asks[0]['price'] if prev_asks and prev_asks[0].get('price', 0) > 0 else float('inf')
+                best_bid = prev_bids[0]['price'] if prev_bids and prev_bids[0].get('price', 0) > 0 else 0
+
+                if ltp >= best_ask:
+                    buy_vol = vol_diff
+                elif ltp <= best_bid:
+                    sell_vol = vol_diff
+
+        # First tick on startup/restart sets baseline only (tick_vol_diff = 0)
+        prev_ticks[token] = {
+            'volume': volume,
+            'depth': depth,
+            'ts': now_epoch,
+            'ltp': ltp,
+        }
+
+    depth_data = {}
+    for i in range(5):
+        buy_level = depth.get('buy', [])[i] if i < len(depth.get('buy', [])) else {}
+        sell_level = depth.get('sell', [])[i] if i < len(depth.get('sell', [])) else {}
+
+        depth_data[f'bid_price_{i}'] = float(buy_level.get('price', 0.0))
+        depth_data[f'bid_qty_{i}'] = int(buy_level.get('quantity', 0))
+        depth_data[f'ask_price_{i}'] = float(sell_level.get('price', 0.0))
+        depth_data[f'ask_qty_{i}'] = int(sell_level.get('quantity', 0))
+
+    return {
+        'timestamp': now.strftime('%Y-%m-%d %H:%M:%S.%f'),
+        'symbol': symbol,
+        'ltp': ltp,
+        'volume': volume,
+        'oi': tick.get('oi', 0),
+        'tick_vol_diff': tick_vol_diff,
+        'buy_vol': buy_vol,
+        'sell_vol': sell_vol,
+        **depth_data
+    }
+
 def on_ticks(ws, ticks):
     """Callback fired on every incoming Kite WebSocket tick."""
     global LAST_TICK_TIME
     try:
         now = datetime.now()
+        now_epoch = time.time()
         processed_ticks = []
         for tick in ticks:
-            token = tick['instrument_token']
-            symbol = token_to_symbol.get(token, str(token))
-            
-            ltp = float(tick.get('last_price', 0))
-            if ltp <= 0:
-                continue
-            
-            volume = int(tick.get('volume_traded', 0))
-            depth = tick.get('depth', {})
-            
-            # Infer orderflow (Buy vs Sell volume) via best bid/ask matching
-            delta_vol = 0
-            buy_vol = 0
-            sell_vol = 0
-            prev_tick = prev_ticks.get(token)
-            
-            if prev_tick and 'volume_traded' in prev_tick and 'depth' in prev_tick:
-                vol_diff = volume - prev_tick['volume_traded']
-                if vol_diff > 0:
-                    prev_asks = prev_tick['depth'].get('sell', [])
-                    prev_bids = prev_tick['depth'].get('buy', [])
-                    
-                    best_ask = prev_asks[0]['price'] if prev_asks and prev_asks[0]['price'] > 0 else float('inf')
-                    best_bid = prev_bids[0]['price'] if prev_bids and prev_bids[0]['price'] > 0 else 0
-                    
-                    if ltp >= best_ask:
-                        delta_vol = vol_diff   # Aggressive Buy (Hitting the Ask)
-                        buy_vol = vol_diff
-                    elif ltp <= best_bid:
-                        delta_vol = -vol_diff  # Aggressive Sell (Dumping at the Bid)
-                        sell_vol = vol_diff
-                        
-            prev_ticks[token] = tick
-            
-            # Flatten 5 levels of market depth
-            depth_data = {}
-            for i in range(5):
-                buy_level = depth.get('buy', [])[i] if i < len(depth.get('buy', [])) else {}
-                sell_level = depth.get('sell', [])[i] if i < len(depth.get('sell', [])) else {}
-                
-                depth_data[f'bid_price_{i}'] = float(buy_level.get('price', 0.0))
-                depth_data[f'bid_qty_{i}'] = int(buy_level.get('quantity', 0))
-                depth_data[f'ask_price_{i}'] = float(sell_level.get('price', 0.0))
-                depth_data[f'ask_qty_{i}'] = int(sell_level.get('quantity', 0))
+            tick_dict = _process_single_tick(tick, now, now_epoch)
+            if tick_dict is not None:
+                tick_buffer.append(tick_dict)
+                processed_ticks.append(tick_dict)
 
-            tick_dict = {
-                'timestamp': now.strftime('%Y-%m-%d %H:%M:%S.%f'),
-                'symbol': symbol,
-                'ltp': ltp,
-                'volume': volume,
-                'oi': tick.get('oi', 0),
-                'tick_vol_diff': volume - (prev_tick.get('volume_traded', 0) if prev_tick else 0),
-                'buy_vol': buy_vol,
-                'sell_vol': sell_vol,
-                **depth_data
-            }
-            tick_buffer.append(tick_dict)
-            processed_ticks.append(tick_dict)
-            
         if processed_ticks:
-            LAST_TICK_TIME = time.time()
+            LAST_TICK_TIME = now_epoch
             broadcast_ticks(processed_ticks)
-            
+
         if len(tick_buffer) >= BUFFER_LIMIT or (time.time() - LAST_FLUSH_TIME >= 1.5 and tick_buffer):
             flush_buffer_to_csv()
-            
+
     except Exception as e:
         print(f"Error parsing tick: {e}")
         traceback.print_exc()
 
 def on_connect(ws, response):
+    global LAST_TICK_TIME
+    LAST_TICK_TIME = time.time()
     now_str = datetime.now().strftime('%H:%M:%S')
     print(f"[{now_str}] Connected to Kite WebSocket!")
     tokens = list(token_to_symbol.keys())
@@ -227,23 +271,26 @@ def on_error(ws, code, reason):
     print(f"[{datetime.now().strftime('%H:%M:%S')}] Kite WebSocket Error: {code} - {reason}")
 
 def on_reconnect(ws, attempts_count):
+    reset_prev_tick_depths()
     print(f"[{datetime.now().strftime('%H:%M:%S')}] Reconnecting to Kite WebSocket (Attempt #{attempts_count})...")
 
 def on_noreconnect(ws):
+    reset_prev_tick_depths()
     print(f"[{datetime.now().strftime('%H:%M:%S')}] WARNING: Maximum reconnection attempts reached.")
 
 def on_close(ws, code, reason):
+    reset_prev_tick_depths()
     print(f"[{datetime.now().strftime('%H:%M:%S')}] Kite WebSocket closed: {code} - {reason}")
     flush_buffer_to_csv()
 
 def get_nearest_future(kite, index_cfg):
     """Finds the current active monthly futures contract."""
     try:
-        instruments = kite.instruments(index_cfg["segment"])
+        instruments = get_cached_instruments(kite, index_cfg["segment"])
         futs = [inst for inst in instruments if inst['name'] == index_cfg["name"] and inst['segment'] == index_cfg["fut_segment"]]
         if not futs:
             return None
-        
+
         futs.sort(key=lambda x: x['expiry'])
         today = datetime.now().date()
         valid_futs = [inst for inst in futs if inst['expiry'] >= today]
@@ -253,36 +300,45 @@ def get_nearest_future(kite, index_cfg):
         return None
 
 def get_expiry_and_atm(kite, index_cfg):
-    """Calculates dynamic ATM strike based on live spot quote."""
-    instruments = kite.instruments(index_cfg["segment"])
+    """Calculates dynamic ATM strike based on live spot quote (with pre-open/retry fallback)."""
+    instruments = get_cached_instruments(kite, index_cfg["segment"])
     options = [inst for inst in instruments if inst['name'] == index_cfg["name"] and inst['segment'] == index_cfg["opt_segment"]]
-    
+
     if not options:
         return None, None, []
-        
+
     options.sort(key=lambda x: x['expiry'])
     today = datetime.now().date()
     valid_expiries = sorted(list(set([inst['expiry'] for inst in options if inst['expiry'] >= today])))
     if not valid_expiries:
         return None, None, []
-        
+
     next_expiry = valid_expiries[0]
     expiry_options = [inst for inst in options if inst['expiry'] == next_expiry]
-    
+
     spot_segment, spot_symbol = index_cfg["spot"].split(":")
-    spot_instruments = kite.instruments(spot_segment)
-    spot_inst = next((inst for inst in spot_instruments if inst['tradingsymbol'] == spot_symbol), None)
-    
+    spot_instruments = get_cached_instruments(kite, spot_segment)
+    spot_inst = next((inst for inst in spot_instruments if inst['tradingsymbol'] == spot_symbol or inst.get('name') == spot_symbol), None)
+
+    ltp = 0
     if spot_inst:
-        quote = kite.quote([index_cfg["spot"]])
-        ltp = quote.get(index_cfg["spot"], {}).get("last_price", 0)
-    else:
-        ltp = 0
-        
-    if ltp == 0:
+        for attempt in range(3):
+            try:
+                quote = kite.quote([index_cfg["spot"]])
+                ltp = float(quote.get(index_cfg["spot"], {}).get("last_price", 0) or 0)
+                if ltp <= 0:
+                    ohlc_q = kite.ohlc([index_cfg["spot"]]).get(index_cfg["spot"], {})
+                    ltp = float(ohlc_q.get("last_price") or ohlc_q.get("ohlc", {}).get("close", 0) or 0)
+                if ltp > 0:
+                    break
+            except Exception as ex:
+                print(f"Quote attempt {attempt + 1} failed for {index_cfg['spot']}: {ex}")
+            time.sleep(1.5)
+
+    if ltp <= 0:
         print(f"Could not fetch {index_cfg['spot']} Spot LTP.")
         return next_expiry, 0, expiry_options
-        
+
     step = index_cfg["step"]
     atm_strike = round(ltp / step) * step
     return next_expiry, atm_strike, expiry_options
@@ -295,7 +351,7 @@ def main():
         ignore_pids = {curr_proc.pid} | {p.pid for p in curr_proc.parents()}
         for p in psutil.process_iter(['pid', 'name', 'cmdline']):
             if p.info['pid'] not in ignore_pids and p.info['name'] and 'python' in p.info['name'].lower() and p.info['cmdline']:
-                if any(str(arg).endswith('data_fetcher.py') for arg in p.info['cmdline']):
+                if any(os.path.basename(str(arg)).lower() == 'data_fetcher.py' for arg in p.info['cmdline']):
                     print(f"Terminating duplicate data_fetcher process (PID {p.info['pid']})...")
                     p.terminate()
                     p.wait(timeout=3)
@@ -345,12 +401,22 @@ def main():
             token_to_index[inst['instrument_token']] = idx_key
             
         spot_segment, spot_symbol = cfg["spot"].split(":")
-        spot_instruments = kite.instruments(spot_segment)
+        spot_instruments = get_cached_instruments(kite, spot_segment)
         spot_inst = next((inst for inst in spot_instruments if inst['tradingsymbol'] == spot_symbol or inst.get('name') == spot_symbol), None)
+        spot_token = None
         if spot_inst:
-            token_to_symbol[spot_inst['instrument_token']] = cfg["spot"]
-            token_to_index[spot_inst['instrument_token']] = idx_key
+            spot_token = spot_inst['instrument_token']
+            token_to_symbol[spot_token] = cfg["spot"]
+            token_to_index[spot_token] = idx_key
             print(f"{idx_key.upper()} -> Subscribed to Spot Underlying ({cfg['spot']})")
+
+        index_meta[idx_key] = {
+            "cfg": cfg,
+            "expiry_options": expiry_options,
+            "atm_strike": atm_strike,
+            "spot_token": spot_token,
+            "subscribed_strikes": set(target_strikes),
+        }
 
     print(f"Found {len(token_to_symbol)} Total Instruments. Subscribing to Kite Live Stream...")
 
@@ -364,18 +430,71 @@ def main():
 
     started_before_close = datetime.now() < datetime.now().replace(hour=15, minute=30, second=0, microsecond=0)
 
+    def _force_clean_reconnect():
+        """Closes any stalled/retrying KiteTicker factory cleanly before reconnecting so duplicate WS streams cannot spawn."""
+        reset_prev_tick_depths()
+        try:
+            kws.close()
+        except Exception:
+            pass
+        try:
+            from twisted.internet import reactor
+            if getattr(kws, 'ws', None) and getattr(kws.ws, 'transport', None):
+                reactor.callFromThread(kws.ws.transport.abortConnection)
+        except Exception:
+            pass
+        time.sleep(1.5)
+        kws.connect(threaded=True)
+
+    def _expand_dynamic_strikes():
+        """Subscribes newly in-range strikes if Spot drifts >= 3 steps from subscribed ATM center."""
+        if not kws.is_connected():
+            return
+        new_tokens = []
+        for idx_key, meta in index_meta.items():
+            spot_token = meta.get("spot_token")
+            if not spot_token:
+                continue
+            with ticks_lock:
+                spot_entry = prev_ticks.get(spot_token)
+                live_spot = spot_entry.get("ltp", 0) if spot_entry else 0
+            if live_spot <= 0:
+                continue
+            cfg = meta["cfg"]
+            step = cfg["step"]
+            if abs(live_spot - meta["atm_strike"]) >= (3 * step):
+                new_atm = round(live_spot / step) * step
+                r_span = cfg.get("strike_range", 10)
+                desired = set(new_atm + (i * step) for i in range(-r_span, r_span + 1))
+                missing = desired - meta["subscribed_strikes"]
+                if missing:
+                    for inst in meta["expiry_options"]:
+                        if inst['strike'] in missing:
+                            tok = inst['instrument_token']
+                            token_to_symbol[tok] = inst['tradingsymbol']
+                            token_to_index[tok] = idx_key
+                            new_tokens.append(tok)
+                    meta["subscribed_strikes"].update(missing)
+                meta["atm_strike"] = new_atm
+        if new_tokens:
+            kws.subscribe(new_tokens)
+            kws.set_mode(kws.MODE_FULL, new_tokens)
+            print(f"[Watchdog] Dynamically subscribed {len(new_tokens)} new strike instruments for ATM shift.")
+
     def watchdog_worker():
-        """Monitors connection health and tick flow during market hours (09:15 to 15:30), auto-exiting at 15:35."""
+        """Monitors connection health every 10s during market hours (09:15 to 15:30), prevents half-open stalls, and auto-exits at 15:35."""
         print("[Watchdog] Market-hours health monitor thread started.")
-        time.sleep(30)
+        last_resubscribe_ts = 0.0
+        last_reconnect_ts = 0.0
+        time.sleep(20)
         while True:
             try:
                 now = datetime.now()
+                now_epoch = time.time()
                 market_open = now.replace(hour=9, minute=15, second=0, microsecond=0)
                 market_close = now.replace(hour=15, minute=30, second=0, microsecond=0)
                 market_shutdown = now.replace(hour=15, minute=35, second=0, microsecond=0)
-                
-                # Clean auto-shutdown at end of day
+
                 if started_before_close and now >= market_shutdown:
                     print(f"[{now.strftime('%H:%M:%S')}] [Watchdog] Market closed. Flushing buffer and exiting cleanly...")
                     flush_buffer_to_csv()
@@ -385,16 +504,21 @@ def main():
                     except Exception:
                         pass
                     os._exit(0)
-                
+
                 if market_open <= now <= market_close:
-                    elapsed_since_tick = time.time() - LAST_TICK_TIME
-                    if not kws.is_connected():
-                        print(f"[{now.strftime('%H:%M:%S')}] [Watchdog] Reconnecting Kite WebSocket...")
-                        try:
-                            kws.connect(threaded=True)
-                        except Exception as ex:
-                            print(f"[Watchdog] Reconnect error: {ex}")
-                    elif elapsed_since_tick > 60.0:
+                    elapsed_since_tick = now_epoch - LAST_TICK_TIME
+
+                    if not kws.is_connected() or elapsed_since_tick > 30.0:
+                        if now_epoch - last_reconnect_ts >= 25.0:
+                            reason = "disconnected" if not kws.is_connected() else f"stalled {int(elapsed_since_tick)}s"
+                            print(f"[{now.strftime('%H:%M:%S')}] [Watchdog] Kite WebSocket {reason}! Performing clean close + reconnect...")
+                            last_reconnect_ts = now_epoch
+                            try:
+                                _force_clean_reconnect()
+                            except Exception as ex:
+                                print(f"[Watchdog] Clean reconnect error: {ex}")
+                    elif elapsed_since_tick > 15.0 and (now_epoch - last_resubscribe_ts >= 15.0):
+                        last_resubscribe_ts = now_epoch
                         print(f"[{now.strftime('%H:%M:%S')}] [Watchdog] No ticks received for {int(elapsed_since_tick)}s. Re-subscribing...")
                         tokens = list(token_to_symbol.keys())
                         if tokens:
@@ -403,9 +527,14 @@ def main():
                                 kws.set_mode(kws.MODE_FULL, tokens)
                             except Exception as ex:
                                 print(f"[Watchdog] Subscription error: {ex}")
-                time.sleep(15)
+                    else:
+                        try:
+                            _expand_dynamic_strikes()
+                        except Exception as ex:
+                            print(f"[Watchdog] Dynamic strike check error: {ex}")
+                time.sleep(10)
             except Exception:
-                time.sleep(15)
+                time.sleep(10)
 
     threading.Thread(target=watchdog_worker, daemon=True).start()
 

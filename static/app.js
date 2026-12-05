@@ -5,10 +5,11 @@ let chartSpot, chartOptCvd, chartOptOi;
 let chartFut, chartFutCvd, chartFutOi;
 
 let seriesCandle;
+let seriesGammaFlip, seriesGexHist, seriesSpotVwap;
 let seriesOptDelta, seriesCeBuyCvd, seriesPeBuyCvd, seriesCeSellCvd, seriesPeSellCvd, seriesNetOptCvd;
 let seriesCeOi, seriesPeOi, seriesCeOiCum, seriesPeOiCum;
 
-let seriesFutCandle;
+let seriesFutCandle, seriesFutVwap;
 let seriesFutDelta, seriesFutNetCvd, seriesFutBuyCvd, seriesFutSellCvd;
 let seriesFutOi, seriesFutOiCum;
 
@@ -49,13 +50,13 @@ function safeSetCrosshair(chart, series, price, timeSec) {
         } else {
             chart.clearCrosshairPosition();
         }
-    } catch (e) {}
+    } catch (e) { }
 }
 
 function clearAllCrosshairs(exceptChart) {
     [chartSpot, chartOptCvd, chartOptOi, chartFut, chartFutCvd, chartFutOi].forEach(c => {
         if (c && c !== exceptChart) {
-            try { c.clearCrosshairPosition(); } catch (e) {}
+            try { c.clearCrosshairPosition(); } catch (e) { }
         }
     });
 }
@@ -103,11 +104,45 @@ function initCharts() {
     chartFut = LightweightCharts.createChart(document.getElementById('tv-fut'), chartOptions);
     chartFutCvd = LightweightCharts.createChart(document.getElementById('tv-fut-cvd'), chartOptions);
     chartFutOi = LightweightCharts.createChart(document.getElementById('tv-fut-oi'), chartOptions);
-    
+
     // --- SPOT CHART ---
     seriesCandle = chartSpot.addCandlestickSeries({
         upColor: '#26a69a', downColor: '#ef5350', borderVisible: false, wickUpColor: '#26a69a', wickDownColor: '#ef5350'
     });
+    seriesGammaFlip = chartSpot.addLineSeries({
+        color: '#00e5ff',
+        lineWidth: 2,
+        priceScaleId: 'right',
+        priceLineVisible: false,
+        lastValueVisible: true,
+        crosshairMarkerVisible: true,
+        crosshairMarkerRadius: 3,
+        title: '⚡ Flip'
+    });
+    seriesGexHist = chartSpot.addHistogramSeries({
+        priceScaleId: 'gex-overlay',
+        base: 0,
+        priceFormat: { type: 'volume' },
+        priceLineVisible: false,
+        lastValueVisible: false,
+        title: 'Net GEX'
+    });
+    chartSpot.priceScale('gex-overlay').applyOptions({
+        scaleMargins: { top: 0.84, bottom: 0.01 },
+        visible: false,
+        borderVisible: false
+    });
+    seriesSpotVwap = chartSpot.addLineSeries({
+        color: '#f8fafc',
+        lineWidth: 2,
+        priceScaleId: 'right',
+        priceLineVisible: false,
+        lastValueVisible: true,
+        crosshairMarkerVisible: true,
+        crosshairMarkerRadius: 3,
+        title: 'VWAP'
+    });
+    applyGexOverlayState();
 
     // --- COMBINED OPTIONS CVD CHART (Buy & Sell CVD in a single chart with distinct colors) ---
     // Delta histogram on Left Scale
@@ -149,6 +184,17 @@ function initCharts() {
     seriesFutCandle = chartFut.addCandlestickSeries({
         upColor: '#26a69a', downColor: '#ef5350', borderVisible: false, wickUpColor: '#26a69a', wickDownColor: '#ef5350'
     });
+    seriesFutVwap = chartFut.addLineSeries({
+        color: '#f8fafc',
+        lineWidth: 2,
+        priceScaleId: 'right',
+        priceLineVisible: false,
+        lastValueVisible: true,
+        crosshairMarkerVisible: true,
+        crosshairMarkerRadius: 3,
+        title: 'VWAP'
+    });
+    applyVwapOverlayState();
 
     // --- FUTURES CVD CHART ---
     seriesFutDelta = chartFutCvd.addHistogramSeries({
@@ -204,7 +250,7 @@ function initCharts() {
                 if (tgtChart !== srcChart) {
                     try {
                         tgtChart.timeScale().setVisibleLogicalRange(range);
-                    } catch (e) {}
+                    } catch (e) { }
                 }
             });
             isSyncingRange = false;
@@ -213,22 +259,178 @@ function initCharts() {
 }
 
 function handleResize() {
-    const spotEl = document.getElementById('tv-spot');
-    const optCvdEl = document.getElementById('tv-opt-cvd');
-    const optOiEl = document.getElementById('tv-opt-oi');
-    const futEl = document.getElementById('tv-fut');
-    const futCvdEl = document.getElementById('tv-fut-cvd');
-    const futOiEl = document.getElementById('tv-fut-oi');
-
-    if (chartSpot && spotEl) chartSpot.applyOptions({ width: spotEl.clientWidth });
-    if (chartOptCvd && optCvdEl) chartOptCvd.applyOptions({ width: optCvdEl.clientWidth });
-    if (chartOptOi && optOiEl) chartOptOi.applyOptions({ width: optOiEl.clientWidth });
-
-    if (chartFut && futEl) chartFut.applyOptions({ width: futEl.clientWidth });
-    if (chartFutCvd && futCvdEl) chartFutCvd.applyOptions({ width: futCvdEl.clientWidth });
-    if (chartFutOi && futOiEl) chartFutOi.applyOptions({ width: futOiEl.clientWidth });
+    const pairs = [
+        [chartSpot, 'tv-spot'],
+        [chartOptCvd, 'tv-opt-cvd'],
+        [chartOptOi, 'tv-opt-oi'],
+        [chartFut, 'tv-fut'],
+        [chartFutCvd, 'tv-fut-cvd'],
+        [chartFutOi, 'tv-fut-oi']
+    ];
+    pairs.forEach(([chart, id]) => {
+        const el = document.getElementById(id);
+        if (chart && el && el.clientWidth > 0 && el.clientHeight > 0) {
+            chart.applyOptions({ width: el.clientWidth, height: el.clientHeight });
+        }
+    });
+    if (typeof syncShadedBoxes === 'function') syncShadedBoxes();
+    if (typeof updateStrikeOiBoard === 'function') updateStrikeOiBoard(currentHoverTime);
 }
 window.addEventListener('resize', handleResize);
+
+// ================= DYNAMIC SUBCHART HIDE / MOVE BELOW MANAGER =================
+const SUBCHART_STORAGE_KEY = 'orderflow_subchart_layout_v1';
+const SUBCHART_META = {
+    'opt-cvd': { cardId: 'card-opt-cvd', homeId: 'left-grid-half', btnId: 'btn-move-opt-cvd', label: 'Options CVD', nextSiblingCardId: 'card-opt-oi' },
+    'opt-oi': { cardId: 'card-opt-oi', homeId: 'left-grid-half', btnId: 'btn-move-opt-oi', label: 'Options OI Δ', nextSiblingCardId: null },
+    'fut-cvd': { cardId: 'card-fut-cvd', homeId: 'right-grid-half', btnId: 'btn-move-fut-cvd', label: 'Futures CVD', nextSiblingCardId: 'card-fut-oi' },
+    'fut-oi': { cardId: 'card-fut-oi', homeId: 'right-grid-half', btnId: 'btn-move-fut-oi', label: 'Futures OI Δ', nextSiblingCardId: null }
+};
+
+let subchartState = { 'opt-cvd': 'inline', 'opt-oi': 'inline', 'fut-cvd': 'inline', 'fut-oi': 'inline' };
+try {
+    const savedLayout = localStorage.getItem(SUBCHART_STORAGE_KEY);
+    if (savedLayout) {
+        const parsed = JSON.parse(savedLayout);
+        Object.keys(SUBCHART_META).forEach(k => {
+            if (parsed[k] === 'inline' || parsed[k] === 'below' || parsed[k] === 'hidden') {
+                subchartState[k] = parsed[k];
+            }
+        });
+    }
+} catch (e) { }
+
+function saveSubchartState() {
+    try {
+        localStorage.setItem(SUBCHART_STORAGE_KEY, JSON.stringify(subchartState));
+    } catch (e) { }
+}
+
+function applySubchartLayouts() {
+    const dockedSection = document.getElementById('docked-subcharts-section');
+    const dockedGrid = document.getElementById('docked-subcharts-grid');
+    const hiddenBar = document.getElementById('hidden-subcharts-bar');
+    if (!dockedSection || !dockedGrid) return;
+
+    let belowCount = 0;
+    const hiddenKeys = [];
+
+    Object.entries(SUBCHART_META).forEach(([key, meta]) => {
+        const mode = subchartState[key] || 'inline';
+        const card = document.getElementById(meta.cardId);
+        const home = document.getElementById(meta.homeId);
+        const moveBtn = document.getElementById(meta.btnId);
+        if (!card || !home) return;
+
+        if (mode === 'hidden') {
+            card.style.display = 'none';
+            hiddenKeys.push(key);
+        } else if (mode === 'below') {
+            card.style.display = 'block';
+            if (card.parentElement !== dockedGrid) {
+                dockedGrid.appendChild(card);
+            }
+            if (moveBtn) moveBtn.textContent = '⬆ Up';
+            belowCount++;
+        } else {
+            card.style.display = 'block';
+            if (card.parentElement !== home) {
+                const nextSib = meta.nextSiblingCardId ? document.getElementById(meta.nextSiblingCardId) : null;
+                if (nextSib && nextSib.parentElement === home) {
+                    home.insertBefore(card, nextSib);
+                } else {
+                    home.appendChild(card);
+                }
+            }
+            if (moveBtn) moveBtn.textContent = '⬇ Below';
+        }
+    });
+
+    // Show/hide Docked Below section
+    dockedSection.style.display = belowCount > 0 ? 'block' : 'none';
+
+    // Show/hide Hidden Restore bar
+    if (hiddenBar) {
+        if (hiddenKeys.length > 0) {
+            hiddenBar.style.display = 'flex';
+            const pills = hiddenKeys.map(k =>
+                `<button class="subchart-btn" onclick="showSubchart('${k}')" style="color:#00e5ff; border-color:#00e5ff; padding:2px 8px;">+ ${SUBCHART_META[k].label}</button>`
+            ).join('');
+            hiddenBar.innerHTML = `<span style="color:#94a3b8; font-weight:bold;">Hidden Subcharts:</span> ${pills} <button class="subchart-btn" onclick="setAllSubchartsLayout('inline')" style="color:#00e676; border-color:#00e676; padding:2px 8px; margin-left:auto;">Show All Inline</button>`;
+        } else {
+            hiddenBar.style.display = 'none';
+            hiddenBar.innerHTML = '';
+        }
+    }
+
+    // Auto-expand Spot & Futures main candlesticks when subcharts are moved below or hidden
+    const leftInline = ['opt-cvd', 'opt-oi'].filter(k => subchartState[k] === 'inline').length;
+    const rightInline = ['fut-cvd', 'fut-oi'].filter(k => subchartState[k] === 'inline').length;
+    const spotEl = document.getElementById('tv-spot');
+    const futEl = document.getElementById('tv-fut');
+    if (spotEl) {
+        spotEl.style.height = leftInline === 0 ? '490px' : (leftInline === 1 ? '390px' : '310px');
+    }
+    if (futEl) {
+        futEl.style.height = rightInline === 0 ? '490px' : (rightInline === 1 ? '390px' : '310px');
+    }
+
+    // Update top toolbar cycle button label
+    const layoutBtn = document.getElementById('subcharts-layout-btn');
+    if (layoutBtn) {
+        const modes = Object.values(subchartState);
+        if (modes.every(m => m === 'below')) {
+            layoutBtn.textContent = '📉 Subcharts: Below';
+            layoutBtn.style.color = '#ffd600';
+        } else if (modes.every(m => m === 'hidden')) {
+            layoutBtn.textContent = '🚫 Subcharts: Hidden';
+            layoutBtn.style.color = '#ff9100';
+        } else if (modes.every(m => m === 'inline')) {
+            layoutBtn.textContent = '📉 Subcharts: Inline';
+            layoutBtn.style.color = '#00e5ff';
+        } else {
+            layoutBtn.textContent = '📉 Subcharts: Custom';
+            layoutBtn.style.color = '#b388ff';
+        }
+    }
+
+    requestAnimationFrame(() => handleResize());
+}
+
+function toggleSubchartDock(key) {
+    subchartState[key] = subchartState[key] === 'below' ? 'inline' : 'below';
+    saveSubchartState();
+    applySubchartLayouts();
+}
+
+function hideSubchart(key) {
+    subchartState[key] = 'hidden';
+    saveSubchartState();
+    applySubchartLayouts();
+}
+
+function showSubchart(key) {
+    subchartState[key] = 'inline';
+    saveSubchartState();
+    applySubchartLayouts();
+}
+
+function setAllSubchartsLayout(mode) {
+    Object.keys(SUBCHART_META).forEach(k => { subchartState[k] = mode; });
+    saveSubchartState();
+    applySubchartLayouts();
+}
+
+function cycleAllSubchartsLayout() {
+    const modes = Object.values(subchartState);
+    if (modes.every(m => m === 'inline')) {
+        setAllSubchartsLayout('below');
+    } else if (modes.every(m => m === 'below')) {
+        setAllSubchartsLayout('hidden');
+    } else {
+        setAllSubchartsLayout('inline');
+    }
+}
 
 function updateInspectorBanners(timeSec) {
     if (!latestChartData) return;
@@ -236,16 +438,28 @@ function updateInspectorBanners(timeSec) {
         timeSec = latestChartData.candles[latestChartData.candles.length - 1].time;
     }
     if (!timeSec) return;
-    
+
     const tNum = Number(timeSec);
     const item = chartDataByTime.get(tNum);
 
-    // 1. Spot Candlestick Banner
+    // 1. Spot Candlestick Banner (+ VWAP, Gamma Flip & Net GEX readout)
     const spotInfoEl = document.getElementById('spot-bar-info');
     if (spotInfoEl && item && item.candle) {
         const c = item.candle;
         const col = c.close >= c.open ? '#00e676' : '#ff5252';
-        spotInfoEl.innerHTML = `O: <span>${c.open.toFixed(1)}</span> &bull; H: <span>${c.high.toFixed(1)}</span> &bull; L: <span>${c.low.toFixed(1)}</span> &bull; C: <strong style="color:${col};">${c.close.toFixed(1)}</strong>`;
+        let extraHtml = '';
+        if (showVwapOverlay && item.spotVwap != null) {
+            extraHtml += ` &bull; <span style="color:#f8fafc; font-weight:bold;">VWAP: ${Number(item.spotVwap).toFixed(1)}</span>`;
+        }
+        const fr = latestChartData.strike_oi_frames ? latestChartData.strike_oi_frames[String(tNum)] : null;
+        if (showGexOverlay && fr) {
+            const isPos = fr.gx >= 0;
+            const gCol = isPos ? '#00e5ff' : '#ff9100';
+            const flTxt = fr.fl != null ? fr.fl.toFixed(1) : '--';
+            const gvTxt = fr.gv != null ? `${fr.gv >= 0 ? '+' : ''}${formatLotsShort(fr.gv)}` : (isPos ? '+Pos' : '-Neg');
+            extraHtml += ` &bull; <span style="color:${gCol}; font-weight:bold;">⚡Flip: ${flTxt} (${gvTxt})</span>`;
+        }
+        spotInfoEl.innerHTML = `O: <span>${c.open.toFixed(1)}</span> &bull; H: <span>${c.high.toFixed(1)}</span> &bull; L: <span>${c.low.toFixed(1)}</span> &bull; C: <strong style="color:${col};">${c.close.toFixed(1)}</strong>${extraHtml}`;
     }
 
     // 2. Options CVD Inspection Banner (Combined)
@@ -288,16 +502,20 @@ function updateInspectorBanners(timeSec) {
         }
     }
 
-    // 4. Futures Candlestick Banner
+    // 4. Futures Candlestick Banner (+ Futures VWAP readout)
     const futBarInfoEl = document.getElementById('fut-bar-info');
     if (futBarInfoEl && item && item.futCandle) {
         const fc = item.futCandle;
         const fcol = fc.close >= fc.open ? '#00e676' : '#ff5252';
+        let vwapHtml = '';
+        if (showVwapOverlay && item.futVwap != null) {
+            vwapHtml = ` &bull; <span style="color:#f8fafc; font-weight:bold;">VWAP: ${Number(item.futVwap).toFixed(1)}</span>`;
+        }
         let sigBadge = '';
         if (fc.signal) {
             sigBadge = ` &bull; <span style="background:rgba(255,255,255,0.08); color:${fc.signal_col || '#ffd600'}; padding:1px 6px; border-radius:3px; font-weight:bold; border:1px solid ${fc.signal_col || '#ffd600'}; font-size:10px;">${fc.signal}</span>`;
         }
-        futBarInfoEl.innerHTML = `O: <span>${fc.open.toFixed(1)}</span> &bull; H: <span>${fc.high.toFixed(1)}</span> &bull; L: <span>${fc.low.toFixed(1)}</span> &bull; C: <strong style="color:${fcol};">${fc.close.toFixed(1)}</strong>${sigBadge}`;
+        futBarInfoEl.innerHTML = `O: <span>${fc.open.toFixed(1)}</span> &bull; H: <span>${fc.high.toFixed(1)}</span> &bull; L: <span>${fc.low.toFixed(1)}</span> &bull; C: <strong style="color:${fcol};">${fc.close.toFixed(1)}</strong>${vwapHtml}${sigBadge}`;
     }
 
     // 5. Futures CVD Banner
@@ -342,6 +560,7 @@ function updateInspectorBanners(timeSec) {
     // 7. Institutional Options & Futures Capital & Orderflow Dashboards (Bottom)
     updateBottomOrderflowDashboard(timeSec);
     updateBottomFuturesDashboard(timeSec);
+    updateStrikeOiBoard(timeSec);
 }
 
 function updateBottomOrderflowDashboard(timeSec) {
@@ -640,6 +859,524 @@ function setElText(id, text) {
     if (el) el.textContent = text;
 }
 
+// ================= STRIKE OI, BUY/SELL & GAMMA FLIP BOARD =================
+let strikeOiMode = 'session'; // 'session' | 'interval'
+let lastRenderedStrikeFrame = null;
+let strikeBarRegions = []; // Stores { idx, xLeft, xRight, strike } for canvas mouse hover
+
+function setStrikeOiMode(mode) {
+    strikeOiMode = mode === 'interval' ? 'interval' : 'session';
+    const btnSes = document.getElementById('soi-mode-session');
+    const btnInt = document.getElementById('soi-mode-interval');
+    if (btnSes && btnInt) {
+        if (strikeOiMode === 'session') {
+            btnSes.style.background = '#007bff';
+            btnSes.style.color = '#fff';
+            btnSes.style.borderColor = '#007bff';
+            btnInt.style.background = '#1e293b';
+            btnInt.style.color = '#cbd5e1';
+            btnInt.style.borderColor = '#334155';
+        } else {
+            btnInt.style.background = '#007bff';
+            btnInt.style.color = '#fff';
+            btnInt.style.borderColor = '#007bff';
+            btnSes.style.background = '#1e293b';
+            btnSes.style.color = '#cbd5e1';
+            btnSes.style.borderColor = '#334155';
+        }
+    }
+    updateStrikeOiBoard(currentHoverTime);
+}
+
+function formatLotsShort(v) {
+    const absV = Math.abs(v);
+    const sign = v < 0 ? '-' : '';
+    if (absV >= 1000000) return sign + (absV / 1000000).toFixed(2) + 'M';
+    if (absV >= 100000) return sign + (absV / 100000).toFixed(2) + 'L';
+    if (absV >= 1000) return sign + (absV / 1000).toFixed(1) + 'K';
+    return String(Math.round(v));
+}
+
+function getQuadTagColor(q) {
+    if (q === 'LB') return '#00e676';
+    if (q === 'SB') return '#ff1744';
+    if (q === 'SC') return '#00e5ff';
+    if (q === 'LU') return '#ff9100';
+    return '#94a3b8';
+}
+
+function updateStrikeOiBoard(timeSec) {
+    if (!latestChartData || !latestChartData.strike_oi_frames) return;
+    const frames = latestChartData.strike_oi_frames;
+    const keys = Object.keys(frames);
+    if (keys.length === 0) return;
+
+    const latestKey = keys[keys.length - 1];
+    let targetKey = timeSec ? String(Number(timeSec)) : latestKey;
+    let isLatest = false;
+    if (!frames[targetKey]) {
+        targetKey = latestKey;
+    }
+    if (targetKey === latestKey) isLatest = true;
+
+    const frame = frames[targetKey];
+    if (!frame || !frame.k || frame.k.length === 0) return;
+    lastRenderedStrikeFrame = frame;
+
+    // 1. Update Time Pill (include DD Mon when inspecting a previous session)
+    const d = new Date(Number(targetKey) * 1000);
+    const dLatest = new Date(Number(latestKey) * 1000);
+    const hrs = String(d.getUTCHours()).padStart(2, '0');
+    const mins = String(d.getUTCMinutes()).padStart(2, '0');
+    const sameDay = d.getUTCFullYear() === dLatest.getUTCFullYear() &&
+        d.getUTCMonth() === dLatest.getUTCMonth() &&
+        d.getUTCDate() === dLatest.getUTCDate();
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const dateTag = sameDay ? '' : `${String(d.getUTCDate()).padStart(2, '0')} ${months[d.getUTCMonth()]} `;
+    const tStr = `${dateTag}${hrs}:${mins}`;
+    const timeEl = document.getElementById('soi-time-badge');
+    if (timeEl) {
+        timeEl.textContent = isLatest ? `LIVE ${tStr}` : `HOVER ${tStr}`;
+        timeEl.style.color = isLatest ? '#00e676' : '#00e5ff';
+        timeEl.style.borderColor = isLatest ? '#00e676' : '#00e5ff';
+        timeEl.style.background = isLatest ? 'rgba(0,230,118,0.12)' : 'rgba(0,229,255,0.12)';
+    }
+
+    // 2. Telemetry Totals
+    const totPe = frame.po.reduce((a, b) => a + b, 0);
+    const totCe = frame.co.reduce((a, b) => a + b, 0);
+    const chgPe = (strikeOiMode === 'interval' ? frame.pbd : frame.psd).reduce((a, b) => a + b, 0);
+    const chgCe = (strikeOiMode === 'interval' ? frame.cbd : frame.csd).reduce((a, b) => a + b, 0);
+
+    setElText('soi-tot-pe', formatLotsShort(totPe));
+    setElText('soi-tot-ce', formatLotsShort(totCe));
+
+    const chgPeEl = document.getElementById('soi-chg-pe');
+    if (chgPeEl) {
+        const s = chgPe >= 0 ? '+' : '';
+        chgPeEl.textContent = `(${s}${formatLotsShort(chgPe)})`;
+        chgPeEl.style.color = chgPe >= 0 ? '#00e676' : '#ff9100';
+    }
+    const chgCeEl = document.getElementById('soi-chg-ce');
+    if (chgCeEl) {
+        const s = chgCe >= 0 ? '+' : '';
+        chgCeEl.textContent = `(${s}${formatLotsShort(chgCe)})`;
+        chgCeEl.style.color = chgCe >= 0 ? '#ff5252' : '#00e5ff';
+    }
+
+    const pcr = totCe > 0 ? (totPe / totCe) : 1.0;
+    const pcrEl = document.getElementById('soi-pcr-badge');
+    if (pcrEl) {
+        const pLbl = pcr >= 1.15 ? 'Bullish' : pcr <= 0.85 ? 'Bearish' : 'Neutral';
+        const pCol = pcr >= 1.15 ? '#00e676' : pcr <= 0.85 ? '#ff1744' : '#ffd600';
+        pcrEl.style.color = pCol;
+        pcrEl.textContent = `${pcr.toFixed(2)} (${pLbl})`;
+    }
+
+    // 3. Above vs Below Spot Weight & Strongest Walls
+    const wEl = document.getElementById('soi-weight-summary');
+    if (wEl) {
+        const abvTag = frame.ac >= 0 ? `<span style="color:#00e676;">▲+${formatLotsShort(frame.ac)} Growing</span>` : `<span style="color:#ff9100;">▼${formatLotsShort(frame.ac)} Draining</span>`;
+        const belTag = frame.bc >= 0 ? `<span style="color:#00e676;">▲+${formatLotsShort(frame.bc)} Growing</span>` : `<span style="color:#ff9100;">▼${formatLotsShort(frame.bc)} Draining</span>`;
+        wEl.innerHTML = `Above: <strong>${frame.ap}%</strong> (${abvTag}) &bull; Below: <strong>${frame.bp}%</strong> (${belTag})`;
+    }
+
+    let maxPeVal = -1, maxPeStrike = '--', maxPeChg = 0;
+    let maxCeVal = -1, maxCeStrike = '--', maxCeChg = 0;
+    for (let i = 0; i < frame.k.length; i++) {
+        if (frame.k[i] <= frame.sp && frame.po[i] > maxPeVal) {
+            maxPeVal = frame.po[i];
+            maxPeStrike = frame.k[i];
+            maxPeChg = frame.psd[i];
+        }
+        if (frame.k[i] >= frame.sp && frame.co[i] > maxCeVal) {
+            maxCeVal = frame.co[i];
+            maxCeStrike = frame.k[i];
+            maxCeChg = frame.csd[i];
+        }
+    }
+    const wallsEl = document.getElementById('soi-walls-summary');
+    if (wallsEl) {
+        const peState = maxPeChg >= 0 ? `Growing +${formatLotsShort(maxPeChg)}` : `Draining ${formatLotsShort(maxPeChg)}`;
+        const ceState = maxCeChg >= 0 ? `Growing +${formatLotsShort(maxCeChg)}` : `Draining ${formatLotsShort(maxCeChg)}`;
+        wallsEl.innerHTML = `<span style="color:#00e676;">Sup ${maxPeStrike}PE</span> (${peState}) &bull; <span style="color:#ff5252;">Res ${maxCeStrike}CE</span> (${ceState})`;
+    }
+
+    // 4. Gamma Flip & Regime
+    const gEl = document.getElementById('soi-gamma-summary');
+    if (gEl) {
+        if (frame.fl != null) {
+            const diff = frame.sp - frame.fl;
+            const diffSign = diff >= 0 ? '+' : '';
+            const isPosGex = frame.gx >= 0;
+            const gCol = isPosGex ? '#00e5ff' : '#ff9100';
+            const regText = isPosGex ? 'Pos GEX (Absorbed / Grind)' : 'Neg GEX (Moves Extend / Run)';
+            gEl.innerHTML = `<span style="color:#ffd600;">${frame.fl.toLocaleString()}</span> &bull; Spot ${diff >= 0 ? 'ABOVE' : 'BELOW'} (${diffSign}${diff.toFixed(0)}) &rarr; <span style="color:${gCol};">${regText}</span>`;
+        } else {
+            const isPosGex = frame.gx >= 0;
+            gEl.innerHTML = `<span style="color:${isPosGex ? '#00e5ff' : '#ff9100'};">${isPosGex ? 'Pure Pos GEX (Absorbed / Grind)' : 'Pure Neg GEX (Moves Extend / Run)'}</span>`;
+        }
+    }
+
+    // 5. Top Active Buying vs Selling Strikes (for selected mode: interval vs session)
+    const cbArr = strikeOiMode === 'interval' ? frame.cb : frame.ccb;
+    const csArr = strikeOiMode === 'interval' ? frame.cs : frame.ccs;
+    const pbArr = strikeOiMode === 'interval' ? frame.pb : frame.pcb;
+    const psArr = strikeOiMode === 'interval' ? frame.ps : frame.pcs;
+
+    const findMax = (arr) => {
+        let bestI = 0, bestV = -1;
+        for (let i = 0; i < arr.length; i++) {
+            if (arr[i] > bestV) { bestV = arr[i]; bestI = i; }
+        }
+        return { k: frame.k[bestI], v: bestV };
+    };
+    const topCb = findMax(cbArr), topCs = findMax(csArr), topPb = findMax(pbArr), topPs = findMax(psArr);
+    const topFlowEl = document.getElementById('soi-top-flow');
+    if (topFlowEl) {
+        topFlowEl.innerHTML =
+            `Top Buy: <span style="color:#00e676;">${topCb.k}CE (+${formatLotsShort(topCb.v)})</span>, ` +
+            `<span style="color:#e040fb;">${topPb.k}PE (+${formatLotsShort(topPb.v)})</span> &bull; ` +
+            `Top Sell: <span style="color:#ff1744;">${topCs.k}CE (-${formatLotsShort(topCs.v)})</span>, ` +
+            `<span style="color:#00e5ff;">${topPs.k}PE (-${formatLotsShort(topPs.v)})</span>`;
+    }
+
+    // 6. Render Canvas Bars
+    renderStrikeOiCanvas(frame, maxPeStrike, maxCeStrike);
+}
+
+function renderStrikeOiCanvas(frame, maxPeStrike, maxCeStrike) {
+    const canvas = document.getElementById('strike-oi-canvas');
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(300, Math.floor(rect.width));
+    const h = Math.max(220, Math.floor(rect.height));
+
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const padLeft = 48, padRight = 16, padTop = 28, padBottom = 30;
+    const plotW = w - padLeft - padRight;
+    const plotH = h - padTop - padBottom;
+    const n = frame.k.length;
+    if (n === 0) return;
+
+    const slotW = plotW / n;
+    const barW = Math.max(5, Math.min(20, slotW * 0.34));
+    const gap = Math.max(2, barW * 0.2);
+
+    strikeBarRegions = [];
+
+    if (strikeOiMode === 'session') {
+        // Determine Y max across Total OI & Opening OI (if negative change)
+        let maxY = 10;
+        for (let i = 0; i < n; i++) {
+            const pTop = Math.max(frame.po[i], frame.po[i] - frame.psd[i]);
+            const cTop = Math.max(frame.co[i], frame.co[i] - frame.csd[i]);
+            if (pTop > maxY) maxY = pTop;
+            if (cTop > maxY) maxY = cTop;
+        }
+        maxY *= 1.15;
+
+        const yFor = (val) => padTop + plotH - (val / maxY) * plotH;
+
+        // Horizontal gridlines & labels
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 1;
+        ctx.fillStyle = '#64748b';
+        ctx.font = '10px sans-serif';
+        ctx.textAlign = 'right';
+        for (let g = 0; g <= 4; g++) {
+            const val = (maxY * g) / 4;
+            const y = yFor(val);
+            ctx.beginPath();
+            ctx.setLineDash([3, 3]);
+            ctx.moveTo(padLeft, y);
+            ctx.lineTo(w - padRight, y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillText(formatLotsShort(val), padLeft - 6, y + 3);
+        }
+
+        // Helper for striped pattern fill
+        const drawStriped = (x, y, bw, bh, color, spacing = 4) => {
+            if (bh <= 0) return;
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(x, y, bw, bh);
+            ctx.clip();
+            ctx.fillStyle = color === '#00e676' ? 'rgba(0, 230, 118, 0.22)' : 'rgba(255, 23, 68, 0.22)';
+            ctx.fillRect(x, y, bw, bh);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1.5;
+            for (let yy = y - bw; yy < y + bh + bw; yy += spacing) {
+                ctx.beginPath();
+                ctx.moveTo(x, yy);
+                ctx.lineTo(x + bw, yy + bw * 0.4);
+                ctx.stroke();
+            }
+            ctx.restore();
+        };
+
+        for (let i = 0; i < n; i++) {
+            const cx = padLeft + (i + 0.5) * slotW;
+            const pxLeft = cx - gap / 2 - barW;
+            const cxLeft = cx + gap / 2;
+            strikeBarRegions.push({ idx: i, xLeft: padLeft + i * slotW, xRight: padLeft + (i + 1) * slotW, strike: frame.k[i] });
+
+            // 1. Put Bar (Green)
+            const pTot = frame.po[i];
+            const pChg = frame.psd[i];
+            const pOpen = Math.max(0, pTot - pChg);
+            const pSolidTop = pChg >= 0 ? pOpen : pTot;
+            const pSolidY = yFor(pSolidTop);
+            const yZero = yFor(0);
+            ctx.fillStyle = '#4ade80';
+            ctx.fillRect(pxLeft, pSolidY, barW, Math.max(0, yZero - pSolidY));
+
+            if (pChg >= 0 && pChg > 0) {
+                const topY = yFor(pTot);
+                drawStriped(pxLeft, topY, barW, pSolidY - topY, '#00e676');
+            } else if (pChg < 0) {
+                const openY = yFor(pOpen);
+                drawStriped(pxLeft, openY, barW, pSolidY - openY, '#ff9100');
+            }
+
+            // 2. Call Bar (Red)
+            const cTot = frame.co[i];
+            const cChg = frame.csd[i];
+            const cOpen = Math.max(0, cTot - cChg);
+            const cSolidTop = cChg >= 0 ? cOpen : cTot;
+            const cSolidY = yFor(cSolidTop);
+            ctx.fillStyle = '#ff5252';
+            ctx.fillRect(cxLeft, cSolidY, barW, Math.max(0, yZero - cSolidY));
+
+            if (cChg >= 0 && cChg > 0) {
+                const topY = yFor(cTot);
+                drawStriped(cxLeft, topY, barW, cSolidY - topY, '#ff1744');
+            } else if (cChg < 0) {
+                const openY = yFor(cOpen);
+                drawStriped(cxLeft, openY, barW, cSolidY - openY, '#00e5ff');
+            }
+
+            // 3. Action Pill Tags (LB / SB / SC / LU) above bars
+            const drawQuadPill = (xCenter, barTopY, code) => {
+                const qCol = getQuadTagColor(code);
+                ctx.fillStyle = '#1e293b';
+                ctx.strokeStyle = qCol;
+                ctx.lineWidth = 1;
+                const pw = 16, ph = 11;
+                const py = Math.max(4, barTopY - ph - 2);
+                ctx.fillRect(xCenter - pw / 2, py, pw, ph);
+                ctx.strokeRect(xCenter - pw / 2, py, pw, ph);
+                ctx.fillStyle = qCol;
+                ctx.font = 'bold 8px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(code, xCenter, py + 8.5);
+            };
+            const pBarHighest = yFor(Math.max(pTot, pOpen));
+            const cBarHighest = yFor(Math.max(cTot, cOpen));
+            drawQuadPill(pxLeft + barW / 2, pBarHighest, frame.psq[i]);
+            drawQuadPill(cxLeft + barW / 2, cBarHighest, frame.csq[i]);
+
+            // Strong Support / Resistance Callouts
+            if (frame.k[i] === maxPeStrike) {
+                ctx.fillStyle = 'rgba(0, 230, 118, 0.2)';
+                ctx.fillRect(cx - 32, 3, 64, 13);
+                ctx.fillStyle = '#00e676';
+                ctx.font = 'bold 9px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('Strong Support', cx, 12.5);
+            }
+            if (frame.k[i] === maxCeStrike) {
+                ctx.fillStyle = 'rgba(255, 23, 68, 0.2)';
+                ctx.fillRect(cx - 36, 3, 72, 13);
+                ctx.fillStyle = '#ff5252';
+                ctx.font = 'bold 9px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('Strong Resist', cx, 12.5);
+            }
+
+            // X-axis strike label
+            ctx.fillStyle = Math.abs(frame.k[i] - frame.sp) < 25 ? '#ffd600' : '#94a3b8';
+            ctx.font = Math.abs(frame.k[i] - frame.sp) < 25 ? 'bold 10px sans-serif' : '10px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(String(frame.k[i]), cx, h - 10);
+        }
+    } else {
+        // INTERVAL MODE: Centered bidirectional bar OI Delta + Buying/Selling indicators
+        let maxAbs = 10;
+        for (let i = 0; i < n; i++) {
+            maxAbs = Math.max(maxAbs, Math.abs(frame.pbd[i]), Math.abs(frame.cbd[i]));
+        }
+        maxAbs *= 1.25;
+        const yZero = padTop + plotH / 2;
+        const yFor = (val) => yZero - (val / maxAbs) * (plotH / 2);
+
+        // Zero line & grid
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padLeft, yZero);
+        ctx.lineTo(w - padRight, yZero);
+        ctx.stroke();
+
+        ctx.fillStyle = '#64748b';
+        ctx.font = '10px sans-serif';
+        ctx.textAlign = 'right';
+        [maxAbs, maxAbs / 2, 0, -maxAbs / 2, -maxAbs].forEach(v => {
+            const y = yFor(v);
+            ctx.fillText(formatLotsShort(v), padLeft - 6, y + 3);
+        });
+
+        for (let i = 0; i < n; i++) {
+            const cx = padLeft + (i + 0.5) * slotW;
+            const pxLeft = cx - gap / 2 - barW;
+            const cxLeft = cx + gap / 2;
+            strikeBarRegions.push({ idx: i, xLeft: padLeft + i * slotW, xRight: padLeft + (i + 1) * slotW, strike: frame.k[i] });
+
+            const pVal = frame.pbd[i];
+            const py = yFor(pVal);
+            ctx.fillStyle = pVal >= 0 ? '#00e676' : 'rgba(255, 145, 0, 0.7)';
+            ctx.fillRect(pxLeft, Math.min(py, yZero), barW, Math.max(1, Math.abs(py - yZero)));
+
+            const cVal = frame.cbd[i];
+            const cy = yFor(cVal);
+            ctx.fillStyle = cVal >= 0 ? '#ff1744' : 'rgba(0, 229, 255, 0.7)';
+            ctx.fillRect(cxLeft, Math.min(cy, yZero), barW, Math.max(1, Math.abs(cy - yZero)));
+
+            // Small Buy/Sell action badge above/below zero
+            const drawCode = (xCenter, yPos, isPos, code) => {
+                const qCol = getQuadTagColor(code);
+                ctx.fillStyle = qCol;
+                ctx.font = 'bold 8px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(code, xCenter, isPos ? Math.max(12, yPos - 4) : Math.min(h - 24, yPos + 10));
+            };
+            drawCode(pxLeft + barW / 2, py, pVal >= 0, frame.pq[i]);
+            drawCode(cxLeft + barW / 2, cy, cVal >= 0, frame.cq[i]);
+
+            ctx.fillStyle = Math.abs(frame.k[i] - frame.sp) < 25 ? '#ffd600' : '#94a3b8';
+            ctx.font = Math.abs(frame.k[i] - frame.sp) < 25 ? 'bold 10px sans-serif' : '10px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(String(frame.k[i]), cx, h - 10);
+        }
+    }
+
+    // Helper: map arbitrary spot/flip price to canvas X coordinate
+    const xForPrice = (priceVal) => {
+        if (priceVal <= frame.k[0]) return padLeft + 0.5 * slotW;
+        if (priceVal >= frame.k[n - 1]) return padLeft + (n - 0.5) * slotW;
+        for (let i = 0; i < n - 1; i++) {
+            if (priceVal >= frame.k[i] && priceVal <= frame.k[i + 1]) {
+                const frac = (priceVal - frame.k[i]) / (frame.k[i + 1] - frame.k[i]);
+                return padLeft + (i + 0.5 + frac) * slotW;
+            }
+        }
+        return padLeft + plotW / 2;
+    };
+
+    // Draw Gamma Flip Vertical Line (Cyan Dashed)
+    if (frame.fl != null) {
+        const fx = xForPrice(frame.fl);
+        ctx.save();
+        ctx.strokeStyle = '#00e5ff';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(fx, padTop - 6);
+        ctx.lineTo(fx, h - padBottom);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#00e5ff';
+        ctx.fillRect(fx - 34, h - padBottom - 16, 68, 14);
+        ctx.strokeRect(fx - 34, h - padBottom - 16, 68, 14);
+        ctx.fillStyle = '#00e5ff';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`⚡FLIP ${Math.round(frame.fl)}`, fx, h - padBottom - 6);
+        ctx.restore();
+    }
+
+    // Draw Spot Price Vertical Line (White / Gold)
+    const sx = xForPrice(frame.sp);
+    ctx.save();
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(sx, 18);
+    ctx.lineTo(sx, h - padBottom);
+    ctx.stroke();
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(sx - 35, 16, 70, 14);
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 9px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`SPOT ${frame.sp.toFixed(0)}`, sx, 26);
+    ctx.restore();
+}
+
+function initStrikeOiCanvasEvents() {
+    const canvas = document.getElementById('strike-oi-canvas');
+    const tooltip = document.getElementById('strike-oi-tooltip');
+    if (!canvas || !tooltip) return;
+
+    canvas.addEventListener('mousemove', (e) => {
+        if (!lastRenderedStrikeFrame || !strikeBarRegions.length) return;
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const hit = strikeBarRegions.find(r => x >= r.xLeft && x <= r.xRight);
+        if (!hit) {
+            tooltip.style.display = 'none';
+            return;
+        }
+        const i = hit.idx;
+        const f = lastRenderedStrikeFrame;
+        const ceNet = f.cb[i] - f.cs[i];
+        const peNet = f.pb[i] - f.ps[i];
+        const ceSesNet = f.ccb[i] - f.ccs[i];
+        const peSesNet = f.pcb[i] - f.pcs[i];
+
+        const qCe = strikeOiMode === 'interval' ? f.cq[i] : f.csq[i];
+        const qPe = strikeOiMode === 'interval' ? f.pq[i] : f.psq[i];
+
+        tooltip.innerHTML = `
+            <div style="font-weight:bold; color:#ffd600; border-bottom:1px solid #334155; padding-bottom:4px; margin-bottom:5px; display:flex; justify-content:space-between;">
+                <span>Strike ${f.k[i]}</span>
+                <span style="color:#94a3b8; font-size:10px;">Spot: ${f.sp}</span>
+            </div>
+            <div style="margin-bottom:5px;">
+                <div style="color:#ff5252; font-weight:bold;">CALL (${f.k[i]}CE) <span style="color:${getQuadTagColor(qCe)};">[${qCe}]</span></div>
+                <div>Total OI: <strong>${formatLotsShort(f.co[i])}L</strong> &bull; Bar Δ: <strong>${f.cbd[i] >= 0 ? '+' : ''}${formatLotsShort(f.cbd[i])}L</strong> &bull; Ses Δ: <strong>${f.csd[i] >= 0 ? '+' : ''}${formatLotsShort(f.csd[i])}L</strong></div>
+                <div>Bar Flow: <span style="color:#00e676;">Buy ${formatLotsShort(f.cb[i])}</span> / <span style="color:#ff1744;">Sell ${formatLotsShort(f.cs[i])}</span> (Net: ${ceNet >= 0 ? '+' : ''}${formatLotsShort(ceNet)})</div>
+                <div style="color:#94a3b8; font-size:10px;">Day Flow: Buy ${formatLotsShort(f.ccb[i])} / Sell ${formatLotsShort(f.ccs[i])} (Net: ${ceSesNet >= 0 ? '+' : ''}${formatLotsShort(ceSesNet)})</div>
+            </div>
+            <div>
+                <div style="color:#00e676; font-weight:bold;">PUT (${f.k[i]}PE) <span style="color:${getQuadTagColor(qPe)};">[${qPe}]</span></div>
+                <div>Total OI: <strong>${formatLotsShort(f.po[i])}L</strong> &bull; Bar Δ: <strong>${f.pbd[i] >= 0 ? '+' : ''}${formatLotsShort(f.pbd[i])}L</strong> &bull; Ses Δ: <strong>${f.psd[i] >= 0 ? '+' : ''}${formatLotsShort(f.psd[i])}L</strong></div>
+                <div>Bar Flow: <span style="color:#e040fb;">Buy ${formatLotsShort(f.pb[i])}</span> / <span style="color:#00e5ff;">Sell ${formatLotsShort(f.ps[i])}</span> (Net: ${peNet >= 0 ? '+' : ''}${formatLotsShort(peNet)})</div>
+                <div style="color:#94a3b8; font-size:10px;">Day Flow: Buy ${formatLotsShort(f.pcb[i])} / Sell ${formatLotsShort(f.pcs[i])} (Net: ${peSesNet >= 0 ? '+' : ''}${formatLotsShort(peSesNet)})</div>
+            </div>
+        `;
+        tooltip.style.display = 'block';
+        const tipW = tooltip.offsetWidth || 250;
+        const leftPos = (x + 15 + tipW > rect.width) ? Math.max(4, x - tipW - 12) : (x + 15);
+        tooltip.style.left = `${leftPos}px`;
+        tooltip.style.top = '14px';
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+        tooltip.style.display = 'none';
+    });
+}
+
 async function fetchTvChart(indexName, timeframe) {
     try {
         const url = `/api/tv/chart/${indexName}/spot/${timeframe}`;
@@ -688,7 +1425,7 @@ function renderSmcLegend() {
         document.getElementById('tv-spot').style.position = 'relative';
         document.getElementById('tv-spot').appendChild(legend);
     }
-    
+
     legend.innerHTML = '<strong style="color:#00e676; margin-bottom:4px; font-size:11px;">SMC Levels (10D)</strong>';
     Object.keys(smcLegendState).forEach(tf => {
         const item = document.createElement('div');
@@ -696,7 +1433,7 @@ function renderSmcLegend() {
         item.style.display = 'flex';
         item.style.alignItems = 'center';
         item.style.gap = '6px';
-        
+
         const color = tfColors[tf] || '#007bff';
         const box = document.createElement('div');
         box.style.width = '12px';
@@ -704,14 +1441,14 @@ function renderSmcLegend() {
         box.style.borderRadius = '2px';
         box.style.background = smcLegendState[tf] ? color : 'transparent';
         box.style.border = `1px solid ${color}`;
-        
+
         item.appendChild(box);
         const span = document.createElement('span');
         span.innerText = `${tf} OB & FVG`;
         span.style.color = smcLegendState[tf] ? '#fff' : '#666';
         span.style.fontWeight = smcLegendState[tf] ? 'bold' : 'normal';
         item.appendChild(span);
-        
+
         item.onclick = async () => {
             smcLegendState[tf] = !smcLegendState[tf];
             await renderTvCharts(true);
@@ -724,7 +1461,7 @@ function getPriceCoord(price, chartH) {
     if (price == null || !seriesCandle) return null;
     let y = seriesCandle.priceToCoordinate(price);
     if (y !== null && !isNaN(y)) return y;
-    
+
     const pTop = seriesCandle.coordinateToPrice(0);
     const pBottom = seriesCandle.coordinateToPrice(chartH);
     if (pTop !== null && pBottom !== null && pTop !== pBottom) {
@@ -737,7 +1474,7 @@ function getPriceCoordFut(price, chartH) {
     if (price == null || !seriesFutCandle) return null;
     let y = seriesFutCandle.priceToCoordinate(price);
     if (y !== null && !isNaN(y)) return y;
-    
+
     const pTop = seriesFutCandle.coordinateToPrice(0);
     const pBottom = seriesFutCandle.coordinateToPrice(chartH);
     if (pTop !== null && pBottom !== null && pTop !== pBottom) {
@@ -749,6 +1486,83 @@ function getPriceCoordFut(price, chartH) {
 let spotTradeBoxes = [];
 let futTradeBoxes = [];
 let onlyTradesMode = false;
+const GEX_OVERLAY_STORAGE_KEY = 'orderflow_show_gex_v1';
+let showGexOverlay = true;
+try {
+    const savedGex = localStorage.getItem(GEX_OVERLAY_STORAGE_KEY);
+    if (savedGex === '0' || savedGex === 'false') showGexOverlay = false;
+} catch (e) { }
+
+function applyGexOverlayState() {
+    if (chartSpot) {
+        chartSpot.priceScale('right').applyOptions({
+            scaleMargins: { top: 0.05, bottom: showGexOverlay ? 0.17 : 0.06 }
+        });
+    }
+    if (seriesGammaFlip) seriesGammaFlip.applyOptions({ visible: showGexOverlay });
+    if (seriesGexHist) seriesGexHist.applyOptions({ visible: showGexOverlay });
+    const btn = document.getElementById('btn-spot-gex-flip');
+    if (btn) {
+        if (showGexOverlay) {
+            btn.innerText = '⚡ GEX/Flip: ON';
+            btn.classList.add('active');
+            btn.style.color = '#00e5ff';
+            btn.style.borderColor = '#00e5ff';
+            btn.style.background = 'rgba(0, 229, 255, 0.15)';
+        } else {
+            btn.innerText = '⚡ GEX/Flip: OFF';
+            btn.classList.remove('active');
+            btn.style.color = '#888';
+            btn.style.borderColor = '#444';
+            btn.style.background = 'transparent';
+        }
+    }
+}
+
+function toggleGexOverlay() {
+    showGexOverlay = !showGexOverlay;
+    try { localStorage.setItem(GEX_OVERLAY_STORAGE_KEY, showGexOverlay ? '1' : '0'); } catch (e) { }
+    applyGexOverlayState();
+    if (typeof syncShadedBoxes === 'function') syncShadedBoxes();
+    updateInspectorBanners(currentHoverTime);
+}
+
+const VWAP_OVERLAY_STORAGE_KEY = 'orderflow_show_vwap_v1';
+let showVwapOverlay = true;
+try {
+    const savedVwap = localStorage.getItem(VWAP_OVERLAY_STORAGE_KEY);
+    if (savedVwap === '0' || savedVwap === 'false') showVwapOverlay = false;
+} catch (e) { }
+
+function applyVwapOverlayState() {
+    if (seriesSpotVwap) seriesSpotVwap.applyOptions({ visible: showVwapOverlay });
+    if (seriesFutVwap) seriesFutVwap.applyOptions({ visible: showVwapOverlay });
+    ['btn-spot-vwap', 'btn-fut-vwap'].forEach(id => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        if (showVwapOverlay) {
+            btn.innerText = '📈 VWAP: ON';
+            btn.classList.add('active');
+            btn.style.color = '#f8fafc';
+            btn.style.borderColor = '#94a3b8';
+            btn.style.background = 'rgba(248, 250, 252, 0.14)';
+        } else {
+            btn.innerText = '📈 VWAP: OFF';
+            btn.classList.remove('active');
+            btn.style.color = '#888';
+            btn.style.borderColor = '#444';
+            btn.style.background = 'transparent';
+        }
+    });
+}
+
+function toggleVwapOverlay() {
+    showVwapOverlay = !showVwapOverlay;
+    try { localStorage.setItem(VWAP_OVERLAY_STORAGE_KEY, showVwapOverlay ? '1' : '0'); } catch (e) { }
+    applyVwapOverlayState();
+    updateInspectorBanners(currentHoverTime);
+}
+
 let showProfileLines = true;
 
 function toggleProfileLines() {
@@ -1045,7 +1859,7 @@ function syncShadedBoxes() {
         if (yTop !== null && yBottom !== null) {
             const topPixel = Math.min(yTop, yBottom);
             const height = Math.max(Math.abs(yBottom - yTop), 3);
-            
+
             if (topPixel + height < -20 || topPixel > chartH + 20) {
                 box.element.style.display = 'none';
                 return;
@@ -1054,7 +1868,7 @@ function syncShadedBoxes() {
             box.element.style.display = 'block';
             box.element.style.top = topPixel + 'px';
             box.element.style.height = height + 'px';
-            
+
             let leftPx = 0;
             if (box.candleTime && chartSpot && chartSpot.timeScale) {
                 const xCoord = chartSpot.timeScale().timeToCoordinate(box.candleTime);
@@ -1224,7 +2038,7 @@ function cycleMarkerMode() {
 
 function applyMarkers() {
     if (!latestChartData) return;
-    
+
     const isStrategyMarker = m => {
         if (!m) return false;
         if (m.category === 'smc_strategy') return true;
@@ -1298,13 +2112,13 @@ async function renderTvCharts(skipFetch = false) {
         }
         latestChartData = data;
     }
-    
+
     if (!latestChartData) return;
     const data = latestChartData;
-    
+
     if (!skipFetch) {
         updateFeedStatus(data);
-        
+
         // Build fast timestamp map for all 6 charts
         chartDataByTime.clear();
         if (data.candles) {
@@ -1316,7 +2130,9 @@ async function renderTvCharts(skipFetch = false) {
             const futCvdMap = new Map((data.fut_cvd || []).map(d => [d.time, d]));
             const futOiMap = new Map((data.fut_oi || []).map(d => [d.time, d]));
             const deltaMap = new Map((data.delta || []).map(d => [d.time, d]));
-            
+            const spotVwapMap = new Map((data.spot_vwap || []).map(d => [d.time, d.value]));
+            const futVwapMap = new Map((data.fut_vwap || []).map(d => [d.time, d.value]));
+
             data.candles.forEach(c => {
                 const bPt = buyMap.get(c.time);
                 chartDataByTime.set(c.time, {
@@ -1329,13 +2145,43 @@ async function renderTvCharts(skipFetch = false) {
                     futCandle: futCandleMap.get(c.time),
                     futCvdPt: futCvdMap.get(c.time),
                     futOiPt: futOiMap.get(c.time),
-                    deltaPt: deltaMap.get(c.time)
+                    deltaPt: deltaMap.get(c.time),
+                    spotVwap: spotVwapMap.get(c.time),
+                    futVwap: futVwapMap.get(c.time)
                 });
             });
         }
 
         // 1. Populate Left Side (Spot & Options)
         seriesCandle.setData(data.candles || []);
+        if (seriesSpotVwap) seriesSpotVwap.setData(data.spot_vwap || []);
+
+        // VWAP-style Gamma Flip Line & Signed Net GEX Strip on Spot Chart
+        const flipLineData = [];
+        const gexHistData = [];
+        if (data.strike_oi_frames && data.candles) {
+            for (const c of data.candles) {
+                const fr = data.strike_oi_frames[String(c.time)];
+                if (!fr) continue;
+                if (fr.fl != null) {
+                    flipLineData.push({
+                        time: c.time,
+                        value: Number(fr.fl),
+                        color: fr.gx >= 0 ? '#00e5ff' : '#ff9100',
+                    });
+                }
+                if (fr.gv != null) {
+                    const gVal = Number(fr.gv);
+                    gexHistData.push({
+                        time: c.time,
+                        value: gVal,
+                        color: gVal >= 0 ? 'rgba(0, 229, 255, 0.42)' : 'rgba(255, 145, 0, 0.48)',
+                    });
+                }
+            }
+        }
+        if (seriesGammaFlip) seriesGammaFlip.setData(flipLineData);
+        if (seriesGexHist) seriesGexHist.setData(gexHistData);
 
         // Combined Options CVD
         if (data.delta) seriesOptDelta.setData(data.delta);
@@ -1353,6 +2199,7 @@ async function renderTvCharts(skipFetch = false) {
 
         // 2. Populate Right Side (Futures & Orderflow)
         if (data.fut_candles) seriesFutCandle.setData(data.fut_candles);
+        if (seriesFutVwap) seriesFutVwap.setData(data.fut_vwap || []);
         if (data.fut_delta) seriesFutDelta.setData(data.fut_delta);
         if (data.fut_cvd) seriesFutNetCvd.setData(data.fut_cvd);
         if (data.fut_buy_cvd) seriesFutBuyCvd.setData(data.fut_buy_cvd);
@@ -1361,7 +2208,7 @@ async function renderTvCharts(skipFetch = false) {
         if (data.fut_oi_cum) seriesFutOiCum.setData(data.fut_oi_cum);
 
         if (data.inst_alerts) handleInstAlerts(data.inst_alerts);
-        
+
         if (data.candles && data.candles.length > 0) {
             if (currentHoverTime && chartDataByTime.has(Number(currentHoverTime))) {
                 updateInspectorBanners(currentHoverTime);
@@ -1379,7 +2226,7 @@ async function renderTvCharts(skipFetch = false) {
                     allCharts.forEach(c => {
                         try {
                             if (c && c.timeScale) c.timeScale().setVisibleLogicalRange({ from: fromIdx, to: toIdx });
-                        } catch (e) {}
+                        } catch (e) { }
                     });
                     isSyncingRange = false;
                     isInitialRangeSet = true;
@@ -1387,32 +2234,32 @@ async function renderTvCharts(skipFetch = false) {
             }
         }
     }
-    
+
     applyMarkers();
-    
+
     activePriceLines.forEach(item => {
         try {
             if (item && item.series && item.line) item.series.removePriceLine(item.line);
             else if (seriesCandle) seriesCandle.removePriceLine(item);
-        } catch(e) {}
+        } catch (e) { }
     });
     activePriceLines = [];
-    
+
     shadedDivs.forEach(box => box.element.remove());
     shadedDivs = [];
-    
+
     const container = document.getElementById('tv-spot');
     container.style.position = 'relative';
     container.style.overflow = 'hidden';
-    
+
     if (data.smc_zones) {
         renderSmcLegend();
         data.smc_zones.forEach(zone => {
             if (!smcLegendState[zone.tf]) return;
-            
+
             const lineStyle = zone.type === 'ob' ? 0 : 2;
             const lineWidth = zone.type === 'ob' ? 2 : 1;
-            
+
             const plTop = seriesCandle.createPriceLine({
                 price: zone.top, color: zone.border, lineWidth, lineStyle, axisLabelVisible: false, title: `[${zone.tf} ${zone.type.toUpperCase()}]`
             });
@@ -1421,7 +2268,7 @@ async function renderTvCharts(skipFetch = false) {
             });
             activePriceLines.push({ series: seriesCandle, line: plTop });
             activePriceLines.push({ series: seriesCandle, line: plBtm });
-            
+
             const div = document.createElement('div');
             div.style.position = 'absolute';
             div.style.left = '0';
@@ -1433,7 +2280,7 @@ async function renderTvCharts(skipFetch = false) {
             div.style.borderTop = `1px ${zone.type === 'ob' ? 'solid' : 'dashed'} ${zone.border}`;
             div.style.borderBottom = `1px ${zone.type === 'ob' ? 'solid' : 'dashed'} ${zone.border}`;
             div.style.borderLeft = `3px solid ${zone.border}`;
-            
+
             if (zone.time_str) {
                 const tag = document.createElement('span');
                 tag.style.position = 'absolute';
@@ -1449,9 +2296,9 @@ async function renderTvCharts(skipFetch = false) {
                 tag.innerText = `📍 ${zone.tf} ${zone.type.toUpperCase()} • ${zone.time_str}`;
                 div.appendChild(tag);
             }
-            
+
             container.appendChild(div);
-            
+
             shadedDivs.push({
                 element: div,
                 topPrice: zone.top,
@@ -1859,7 +2706,7 @@ function updateStrategyHud(data) {
         if (isComp && pl.composite) {
             const comp = pl.composite;
             const npList = (pl.naked_pocs || []).slice(-3).map(n => `<span style="color:#ff5252; font-weight:bold;">${n.poc.toFixed(0)}</span> (${n.date.slice(5)})`).join(', ') || 'None';
-            statusText.innerHTML = 
+            statusText.innerHTML =
                 `<strong style="color:#00e5ff;">MACRO VOLUME:</strong> C-VPOC <strong style="color:#ffd700;">${comp.vp_poc ? comp.vp_poc.toFixed(1) : '--'}</strong> &bull; ` +
                 `VAH <span style="color:#00e5ff;">${comp.vp_vah ? comp.vp_vah.toFixed(1) : '--'}</span> &bull; ` +
                 `VAL <span style="color:#00e5ff;">${comp.vp_val ? comp.vp_val.toFixed(1) : '--'}</span> ` +
@@ -1888,7 +2735,7 @@ function updateStrategyHud(data) {
             const vpVahStr = svp.vah ? svp.vah.toFixed(1) : '--';
             const vpValStr = svp.val ? svp.val.toFixed(1) : '--';
 
-            statusText.innerHTML = 
+            statusText.innerHTML =
                 `<strong style="color:#ff007f;">TPO (Market Profile):</strong> POC <strong style="color:#ff007f;">${tpoPocStr}</strong> &bull; VAH <span style="color:#b388ff;">${tpoVahStr}</span> &bull; VAL <span style="color:#b388ff;">${tpoValStr}</span> ` +
                 `&nbsp;&vert;&nbsp; ` +
                 `<strong style="color:#ffd700;">Volume Profile:</strong> VPOC <strong style="color:#ffd700;">${vpPocStr}</strong> &bull; VAH <span style="color:#00e5ff;">${vpVahStr}</span> &bull; VAL <span style="color:#00e5ff;">${vpValStr}</span>`;
@@ -1909,11 +2756,11 @@ async function switchTab(tab, event) {
     isInitialRangeSet = false;
     document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
     event.target.classList.add('active');
-    
+
     // Update titles for Spot and Futures
     const spotTitleEl = document.getElementById('spot-chart-title');
     const futTitleEl = document.getElementById('fut-chart-title');
-    if (spotTitleEl) spotTitleEl.innerText = `📊 ${tab.toUpperCase()} Spot (SMC Zones)`;
+    if (spotTitleEl) spotTitleEl.innerText = `📊 ${tab.toUpperCase()} Spot (SMC)`;
     if (futTitleEl) futTitleEl.innerText = `📈 ${tab.toUpperCase()} Futures (Orderflow & Patterns)`;
 
     await renderTvCharts();
@@ -1940,6 +2787,8 @@ async function updateLoop() {
 
 (async function init() {
     initCharts();
+    initStrikeOiCanvasEvents();
+    applySubchartLayouts();
     handleResize();
     await renderTvCharts();
     updateTimeout = setTimeout(updateLoop, 2000);
