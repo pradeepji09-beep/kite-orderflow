@@ -118,7 +118,7 @@ def manual_login():
     return user_input
 
 def fyers_login():
-    """Generates and verifies a daily Fyers v3 access token via OAuth auth_code."""
+    """Generates and verifies a daily Fyers v3 access token (official SessionModel first, REST fallback)."""
     client_id = getattr(config, "FYERS_CLIENT_ID", "")
     secret_key = getattr(config, "FYERS_SECRET_KEY", "")
     redirect_uri = getattr(config, "FYERS_REDIRECT_URI", "https://trade.fyers.in/api-login/redirect-uri/index.html")
@@ -129,15 +129,29 @@ def fyers_login():
         print("[-] Please set FYERS_SECRET_KEY in config.py or env.")
         sys.exit(1)
 
-    auth_url = (
-        "https://api-t1.fyers.in/api/v3/generate-authcode?"
-        + urllib.parse.urlencode({
-            "client_id": client_id,
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
-            "state": "kite_orderflow",
-        })
-    )
+    session = None
+    try:
+        from fyers_apiv3 import fyersModel
+
+        session = fyersModel.SessionModel(
+            client_id=client_id,
+            secret_key=secret_key,
+            redirect_uri=redirect_uri,
+            response_type="code",
+            grant_type="authorization_code",
+        )
+        auth_url = session.generate_authcode()
+    except ImportError:
+        auth_url = (
+            "https://api-t1.fyers.in/api/v3/generate-authcode?"
+            + urllib.parse.urlencode({
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "state": "kite_orderflow",
+            })
+        )
+
     print("\n" + "=" * 70)
     print(" MANUAL FYERS API v3 LOGIN")
     print("=" * 70)
@@ -155,16 +169,23 @@ def fyers_login():
     else:
         auth_code = user_input
 
-    app_id_hash = hashlib.sha256(f"{client_id}:{secret_key}".encode("utf-8")).hexdigest()
-    resp = requests.post(
-        "https://api-t1.fyers.in/api/v3/validate-authcode",
-        json={"grant_type": "authorization_code", "appIdHash": app_id_hash, "code": auth_code},
-        timeout=15,
-    )
-    data = resp.json()
-    if resp.status_code != 200 or data.get("s") != "ok" or not data.get("access_token"):
-        print(f"[-] Fyers auth failed: {data}")
-        sys.exit(1)
+    if session is not None:
+        session.set_token(auth_code)
+        data = session.generate_token()
+        if not isinstance(data, dict) or data.get("s") != "ok" or not data.get("access_token"):
+            print(f"[-] Fyers auth failed: {data}")
+            sys.exit(1)
+    else:
+        app_id_hash = hashlib.sha256(f"{client_id}:{secret_key}".encode("utf-8")).hexdigest()
+        resp = requests.post(
+            "https://api-t1.fyers.in/api/v3/validate-authcode",
+            json={"grant_type": "authorization_code", "appIdHash": app_id_hash, "code": auth_code},
+            timeout=15,
+        )
+        data = resp.json()
+        if resp.status_code != 200 or data.get("s") != "ok" or not data.get("access_token"):
+            print(f"[-] Fyers auth failed: {data}")
+            sys.exit(1)
 
     access_token = data["access_token"]
     with open(FYERS_TOKEN_FILE, "w", encoding="utf-8") as f:

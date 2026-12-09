@@ -70,7 +70,7 @@ def _normalize_date_arg(val):
 
 
 class FyersCompatClient:
-    """Drop-in subset of KiteConnect backed by Fyers REST v3 & public symbol masters."""
+    """Drop-in subset of KiteConnect: uses official fyers_apiv3 SDK first, with REST fallback."""
 
     def __init__(self, client_id, access_token=""):
         self.client_id = str(client_id or "").strip()
@@ -84,16 +84,38 @@ class FyersCompatClient:
         self._segment_cache = {}
         self.token_to_fyers_symbol = {}
         self.fyers_symbol_to_token = {}
+        self._sdk = self._build_sdk()
+        self.using_official_sdk = self._sdk is not None
+
+    def _build_sdk(self):
+        try:
+            from fyers_apiv3 import fyersModel
+
+            return fyersModel.FyersModel(
+                client_id=self.client_id,
+                token=self.access_token,
+                is_async=False,
+                log_path="",
+            )
+        except ImportError:
+            return None
 
     def set_access_token(self, access_token):
         self.access_token = str(access_token or "").strip()
         self._headers["Authorization"] = f"{self.client_id}:{self.access_token}"
+        self._sdk = self._build_sdk()
+        self.using_official_sdk = self._sdk is not None
 
     def profile(self):
-        resp = self._session.get(f"{_FYERS_API_BASE}/profile", headers=self._headers, timeout=10)
-        payload = resp.json()
-        if resp.status_code != 200 or payload.get("s") != "ok":
-            raise RuntimeError(f"Fyers profile error: {payload}")
+        if self._sdk is not None:
+            payload = self._sdk.get_profile()
+            if not isinstance(payload, dict) or payload.get("s") != "ok":
+                raise RuntimeError(f"Fyers profile error: {payload}")
+        else:
+            resp = self._session.get(f"{_FYERS_API_BASE}/profile", headers=self._headers, timeout=10)
+            payload = resp.json()
+            if resp.status_code != 200 or payload.get("s") != "ok":
+                raise RuntimeError(f"Fyers profile error: {payload}")
         data = payload.get("data", {})
         return {
             "user_name": data.get("name", data.get("display_name", "Fyers Trader")),
@@ -169,15 +191,20 @@ class FyersCompatClient:
 
     def _fetch_quotes(self, symbols):
         mapped = [_to_fyers_symbol(s) for s in symbols]
-        resp = self._session.get(
-            f"{_FYERS_DATA_BASE}/quotes",
-            headers=self._headers,
-            params={"symbols": ",".join(mapped)},
-            timeout=10,
-        )
-        payload = resp.json()
-        if resp.status_code != 200 or payload.get("s") != "ok":
-            raise RuntimeError(f"Fyers quote error: {payload}")
+        if self._sdk is not None:
+            payload = self._sdk.quotes(data={"symbols": ",".join(mapped)})
+            if not isinstance(payload, dict) or payload.get("s") != "ok":
+                raise RuntimeError(f"Fyers quote error: {payload}")
+        else:
+            resp = self._session.get(
+                f"{_FYERS_DATA_BASE}/quotes",
+                headers=self._headers,
+                params={"symbols": ",".join(mapped)},
+                timeout=10,
+            )
+            payload = resp.json()
+            if resp.status_code != 200 or payload.get("s") != "ok":
+                raise RuntimeError(f"Fyers quote error: {payload}")
         out = {}
         for item in payload.get("d", []):
             v = item.get("v", {})
@@ -227,9 +254,14 @@ class FyersCompatClient:
             }
             if oi:
                 params["oi_flag"] = "1"
-            resp = self._session.get(f"{_FYERS_DATA_BASE}/history", headers=self._headers, params=params, timeout=15)
-            payload = resp.json()
-            if resp.status_code == 200 and payload.get("s") == "ok":
+            if self._sdk is not None:
+                payload = self._sdk.history(data=params)
+                ok = isinstance(payload, dict) and payload.get("s") == "ok"
+            else:
+                resp = self._session.get(f"{_FYERS_DATA_BASE}/history", headers=self._headers, params=params, timeout=15)
+                payload = resp.json()
+                ok = resp.status_code == 200 and payload.get("s") == "ok"
+            if ok:
                 for row in payload.get("candles", []):
                     # Fyers returns [epoch_sec, open, high, low, close, volume(, oi)]
                     dt = datetime.fromtimestamp(float(row[0]))
