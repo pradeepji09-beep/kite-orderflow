@@ -479,7 +479,7 @@
             </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+        <div style="display: grid; grid-template-columns: 0.95fr 1fr 1.25fr; gap: 10px;">
             <!-- LEFT: ACTIVE / HOVERED CANDLE BREAKDOWN -->
             <div style="background: #10131a; border: 1px solid #233148; border-radius: 6px; padding: 8px 12px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
@@ -614,6 +614,50 @@
                     </div>
                 </div>
             </div>
+
+            <!-- RIGHTmost: NSE EOD PARTICIPANT-WISE OI DoD PANEL -->
+            <div id="nse-participant-oi-card"
+                style="background: #10131a; border: 1px solid #233148; border-radius: 6px; padding: 8px 12px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 5px;">
+                    <span
+                        style="color: #00e5ff; font-weight: bold; font-size: 12px; display: flex; align-items: center; gap: 5px;">
+                        <span>🏛️</span> <span>NSE EOD Participant OI Δ (DoD)</span>
+                    </span>
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                        <button id="nse-oi-prev" onclick="stepNseParticipantDate(-1)"
+                            style="background: #1a1f2e; border: 1px solid #334155; color: #cbd5e1; border-radius: 3px; font-size: 10px; padding: 1px 5px; cursor: pointer;"
+                            title="Previous trading day">◀</button>
+                        <span id="nse-oi-date-badge"
+                            style="background: rgba(0, 229, 255, 0.12); border: 1px solid #00e5ff; color: #00e5ff; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: bold; white-space: nowrap;">Loading NSE...</span>
+                        <button id="nse-oi-next" onclick="stepNseParticipantDate(1)"
+                            style="background: #1a1f2e; border: 1px solid #334155; color: #cbd5e1; border-radius: 3px; font-size: 10px; padding: 1px 5px; cursor: pointer;"
+                            title="Next trading day (resumes auto-sync at latest)">▶</button>
+                    </div>
+                </div>
+
+                <div id="nse-oi-sync-note"
+                    style="display: flex; justify-content: space-between; align-items: center; font-size: 10px; color: #94a3b8; margin-bottom: 5px; padding-bottom: 3px; border-bottom: 1px solid #1e293b;">
+                    <span>Fetching 10D NSE F&amp;O participant archive...</span>
+                    <span id="nse-oi-align-badge"
+                        style="padding: 1px 5px; border-radius: 3px; font-weight: bold; border: 1px solid #475569; color: #cbd5e1;">--</span>
+                </div>
+
+                <div
+                    style="display: grid; grid-template-columns: 44px 1fr 1fr 1fr; gap: 6px; font-size: 10px; color: #64748b; font-weight: 600; margin-bottom: 3px;">
+                    <span>Group</span>
+                    <span style="text-align: center;">Idx Fut Δ</span>
+                    <span style="text-align: center;">Idx CE Δ</span>
+                    <span style="text-align: center;">Idx PE Δ</span>
+                </div>
+
+                <div id="nse-oi-rows" style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 5px;">
+                    <div style="font-size: 10px; color: #64748b; text-align: center; padding: 12px 0;">Loading DoD bars...</div>
+                </div>
+
+                <div style="border-top: 1px solid #1e293b; padding-top: 4px; font-size: 9.5px; color: #7c8798; line-height: 1.25;">
+                    Caveat: End-of-day settled OI across all Index F&amp;O (no intraday timing/price; contract counts ≠ ₹ premium/margin).
+                </div>
+            </div>
         </div>
     </div>
 
@@ -634,7 +678,7 @@
             </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+        <div style="display: grid; grid-template-columns: 0.95fr 1fr 1.25fr; gap: 10px;">
             <!-- LEFT: ACTIVE / HOVERED CANDLE FUTURES BREAKDOWN -->
             <div style="background: #10131a; border: 1px solid #233148; border-radius: 6px; padding: 8px 12px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">

@@ -1,4 +1,6 @@
 kiteconnect>=4.2.0
+# Optional for Fyers API v3 WebSocket live streaming:
+# fyers-apiv3>=3.1.0
 websockets>=12.0
 flask>=2.3.0
 pandas>=2.0.0

@@ -28,6 +28,7 @@ from smc_orderflow_indicators import (
     detect_order_blocks, detect_liquidity_sweeps,
     detect_cvd_divergence, align_multi_timeframes
 )
+from nse_participant_oi import get_participant_oi_summary
 
 LIVE_TICKS = {}
 tick_queue = queue.Queue()
@@ -139,13 +140,20 @@ app = Flask(__name__)
 
 # Initialize Kite & Configuration
 import config as user_config
+from fyers_client import FyersCompatClient
 
+BROKER_PROVIDER = getattr(user_config, "BROKER_PROVIDER", "kite").strip().lower()
 KITE_API_KEY = getattr(user_config, "KITE_API_KEY", "")
 KITE_ACCESS_TOKEN = user_config.get_access_token() if hasattr(user_config, "get_access_token") else getattr(user_config, "KITE_ACCESS_TOKEN", "")
+FYERS_CLIENT_ID = getattr(user_config, "FYERS_CLIENT_ID", "")
+FYERS_ACCESS_TOKEN = user_config.get_fyers_access_token() if hasattr(user_config, "get_fyers_access_token") else getattr(user_config, "FYERS_ACCESS_TOKEN", "")
 
-kite = KiteConnect(api_key=KITE_API_KEY)
-if KITE_ACCESS_TOKEN:
-    kite.set_access_token(KITE_ACCESS_TOKEN)
+if BROKER_PROVIDER == "fyers":
+    kite = FyersCompatClient(client_id=FYERS_CLIENT_ID, access_token=FYERS_ACCESS_TOKEN)
+else:
+    kite = KiteConnect(api_key=KITE_API_KEY)
+    if KITE_ACCESS_TOKEN:
+        kite.set_access_token(KITE_ACCESS_TOKEN)
 
 DATA_DIR = getattr(user_config, "DATA_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
 CACHE_DIR = getattr(user_config, "CACHE_DIR", os.path.join(DATA_DIR, "cache"))
@@ -156,7 +164,8 @@ SYMBOL_TO_TOKEN = {}
 def refresh_instrument_map():
     global SYMBOL_TO_TOKEN
     today_str = pd.Timestamp.now().strftime("%Y%m%d")
-    cache_file = os.path.join(CACHE_DIR, f"instruments_map_{today_str}.pkl")
+    cache_name = f"instruments_map_{today_str}.pkl" if BROKER_PROVIDER == "kite" else f"instruments_map_{BROKER_PROVIDER}_{today_str}.pkl"
+    cache_file = os.path.join(CACHE_DIR, cache_name)
     if os.path.exists(cache_file):
         try:
             with open(cache_file, "rb") as f:
@@ -3504,7 +3513,12 @@ def generate_tv_json(df, symbol, index_name, timeframe):
             fut_cum_pv = (fut_tp_s * fut_vwap_vol_s).groupby(fut_ohlc.index.date).cumsum()
             fut_cum_v = fut_vwap_vol_s.groupby(fut_ohlc.index.date).cumsum()
             fut_vwap_s = pd.Series(
-                np.where(fut_cum_v.values > 0, fut_cum_pv.values / fut_cum_v.values, fut_tp_s.values),
+                np.divide(
+                    fut_cum_pv.values,
+                    fut_cum_v.values,
+                    out=fut_tp_s.values.copy(),
+                    where=(fut_cum_v.values > 0),
+                ),
                 index=fut_ohlc.index,
                 dtype=np.float64
             )
@@ -4067,7 +4081,16 @@ def get_chart(index_name, symbol, timeframe):
     fig = generate_figure(df, symbol, index_name, timeframe)
     return json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder)
 
+@app.route("/api/nse/participant-oi")
+def get_nse_participant_oi():
+    payload = get_participant_oi_summary(CACHE_DIR, days=10)
+    return Response(json.dumps(payload), mimetype='application/json')
+
 def preload_historical_caches():
+    threading.Thread(
+        target=lambda: get_participant_oi_summary(CACHE_DIR, days=10),
+        daemon=True,
+    ).start()
     time.sleep(0.5)
     print("=== [Preloader] Pre-warming NIFTY historical cache for instant display ===")
     try:

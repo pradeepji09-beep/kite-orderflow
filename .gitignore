@@ -1,5 +1,6 @@
 # Secrets & Credentials (NEVER COMMIT)
 access_token.txt
+fyers_access_token.txt
 .env
 *.token
 

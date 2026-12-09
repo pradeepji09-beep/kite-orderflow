@@ -7,6 +7,8 @@ Supports two login methods:
   2. Manual Web Login (opens login URL in browser, extracts request_token from redirect)
 """
 
+import argparse
+import hashlib
 import os
 import sys
 import json
@@ -23,6 +25,7 @@ except ImportError:
 import config
 
 TOKEN_FILE = os.path.join(config.BASE_DIR, "access_token.txt")
+FYERS_TOKEN_FILE = os.path.join(config.BASE_DIR, "fyers_access_token.txt")
 
 def automated_login():
     """Attempts headless automated login using user credentials and TOTP."""
@@ -114,7 +117,71 @@ def manual_login():
             return parsed["request_token"][0]
     return user_input
 
+def fyers_login():
+    """Generates and verifies a daily Fyers v3 access token via OAuth auth_code."""
+    client_id = getattr(config, "FYERS_CLIENT_ID", "")
+    secret_key = getattr(config, "FYERS_SECRET_KEY", "")
+    redirect_uri = getattr(config, "FYERS_REDIRECT_URI", "https://trade.fyers.in/api-login/redirect-uri/index.html")
+    if not client_id or client_id == "your_fyers_client_id_here":
+        print("[-] Please set FYERS_CLIENT_ID in config.py or env.")
+        sys.exit(1)
+    if not secret_key or secret_key == "your_fyers_secret_key_here":
+        print("[-] Please set FYERS_SECRET_KEY in config.py or env.")
+        sys.exit(1)
+
+    auth_url = (
+        "https://api-t1.fyers.in/api/v3/generate-authcode?"
+        + urllib.parse.urlencode({
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "state": "kite_orderflow",
+        })
+    )
+    print("\n" + "=" * 70)
+    print(" MANUAL FYERS API v3 LOGIN")
+    print("=" * 70)
+    print("1. Open this login link in your browser:\n")
+    print(f"   {auth_url}\n")
+    print("2. Log in and copy the redirected URL (containing auth_code=...) or paste auth_code directly.")
+    print("=" * 70)
+    user_input = input("\nPaste redirected URL (or auth_code): ").strip()
+    if not user_input:
+        print("[-] No input provided. Exiting.")
+        sys.exit(1)
+    if "auth_code=" in user_input:
+        parsed = urllib.parse.parse_qs(urllib.parse.urlparse(user_input).query)
+        auth_code = parsed["auth_code"][0]
+    else:
+        auth_code = user_input
+
+    app_id_hash = hashlib.sha256(f"{client_id}:{secret_key}".encode("utf-8")).hexdigest()
+    resp = requests.post(
+        "https://api-t1.fyers.in/api/v3/validate-authcode",
+        json={"grant_type": "authorization_code", "appIdHash": app_id_hash, "code": auth_code},
+        timeout=15,
+    )
+    data = resp.json()
+    if resp.status_code != 200 or data.get("s") != "ok" or not data.get("access_token"):
+        print(f"[-] Fyers auth failed: {data}")
+        sys.exit(1)
+
+    access_token = data["access_token"]
+    with open(FYERS_TOKEN_FILE, "w", encoding="utf-8") as f:
+        f.write(access_token)
+
+    print(f"\n[+] Saved Fyers Access Token to: {FYERS_TOKEN_FILE}")
+    print("You can now run: BROKER_PROVIDER=fyers python data_fetcher.py")
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Daily Broker Token Updater (Kite / Fyers)")
+    parser.add_argument("--broker", choices=["kite", "fyers"], default=getattr(config, "BROKER_PROVIDER", "kite"))
+    args = parser.parse_args()
+    if args.broker == "fyers":
+        fyers_login()
+        return
+
     if not config.KITE_API_KEY or config.KITE_API_KEY == "your_kite_api_key_here":
         print("[-] Please set your KITE_API_KEY in config.py or via environment variable.")
         sys.exit(1)

@@ -51,10 +51,11 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
 
 ![Aggressive Options and Futures Flow Dashboards](assets/orderflow_dashboard.png)
 
-- Docked beneath the charts for both **Options** and **Futures** aggressive orderflow context:
+- Docked beneath the charts for both **Options** and **Futures** aggressive orderflow context, alongside **NSE EOD Participant-Wise Open Interest Δ (`FII`, `Pro`, `DII`, `Client`)**:
 - **Options Flow & Margin Equivalent Dashboard**:
   - **Left Card (Active / Hovered Candle Flow)**: Dynamically binds to the crosshair hover timestamp across any of the 6 charts (and auto-reverts to `LIVE HH:MM` on mouse exit). Displays Call Buy vs Sell (₹ Cr), Put Buy vs Sell (₹ Cr), split ratio bars, Net Directional Flow ($[CE_{Buy} + PE_{Sell}] - [CE_{Sell} + PE_{Buy}]$ in ₹ Cr with Bullish %), and **estimated sell-side SPAN margin equivalent** (treating sell prints as fresh writes — see caveats below).
-  - **Right Card (Session Cumulative Context - Today)**: Aggregates full-day aggressive options turnover across all market participants in **₹ Crores**, estimated sell-side SPAN margin equivalent, Day Net Force, and overall flow bias badge.
+  - **Middle Card (Session Cumulative Context - Today)**: Aggregates full-day aggressive options turnover across all market participants in **₹ Crores**, estimated sell-side SPAN margin equivalent, Day Net Force, and overall flow bias badge.
+  - **Right Card (NSE EOD Participant OI Δ - DoD Contracts)**: Syncs daily `fao_participant_oi_DDMMYYYY.csv` archives (`FII`, `Pro`, `DII`, `Client`), verifies exact `TOTAL` Long = Short conservation, skips market holidays cleanly, and renders proportional diverging `Idx Fut Δ`, `Idx CE Δ`, and `Idx PE Δ` bars side-by-side with `Session Cumulative Context` (plus `◀`/`▶` 10-day navigation and agreement indicator). *(Caveat: end-of-day settled positions across all index contracts combined — no intraday timing/price; contract counts ≠ ₹ premium or margin.)*
 - **Futures Flow & Margin Equivalent Dashboard (Below Options)**:
   - **Left Card (Active / Hovered Candle Futures Flow)**: Displays aggressive Futures Buy (Ask) vs Sell (Bid) turnover in ₹ Cr & Lots, split ratio bar, candle Net Delta & OI Δ, 4-quadrant regime badge (`Long Buildup`, `Short Covering`, etc.), Candle Net Flow in ₹ Cr, and estimated SPAN margin equivalent.
   - **Right Card (Futures Session Cumulative Context - Today)**: Displays full-day aggressive Futures Buy vs Sell turnover in ₹ Cr & Lots, Day Net CVD & Day OI Δ, Day Net Flow (Bull % / Bear %), estimated SPAN margin equivalent, and session directional bias badge.
@@ -108,7 +109,7 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
 
 ### 1. Prerequisites
 - Python 3.10 or higher.
-- An active Zerodha Kite Connect account (Developer App with API Key and API Secret from [developers.kite.trade](https://developers.kite.trade/)).
+- **Zerodha Kite Connect** account (API Key & Secret from [developers.kite.trade](https://developers.kite.trade/)) **OR** **Fyers API v3** app (`FYERS_CLIENT_ID` & `FYERS_SECRET_KEY` from [myapi.fyers.in](https://myapi.fyers.in/)).
 
 ### 2. Installation
 Clone this repository and install dependencies:
@@ -119,9 +120,12 @@ pip install -r requirements.txt
 ```
 
 ### 3. Configuration
-Open `config.py` and set your Kite API credentials:
+Open `config.py` and select your broker (`BROKER_PROVIDER = "kite"` default, or `"fyers"`):
 ```python
 # config.py
+BROKER_PROVIDER = "kite"  # "kite" or "fyers"
+
+# --- Option A: Zerodha Kite Connect ---
 KITE_API_KEY = "your_kite_api_key_here"
 KITE_API_SECRET = "your_kite_api_secret_here"
 
@@ -129,16 +133,24 @@ KITE_API_SECRET = "your_kite_api_secret_here"
 KITE_USER_ID = "your_user_id"
 KITE_PASSWORD = "your_password"
 KITE_TOTP_SECRET = "your_base32_totp_secret"  # from your authenticator setup
+
+# --- Option B: Fyers API v3 (set BROKER_PROVIDER = "fyers") ---
+FYERS_CLIENT_ID = "your_fyers_client_id_here"
+FYERS_SECRET_KEY = "your_fyers_secret_key_here"
 ```
 *(Tip: You can also set these via environment variables).*
 
 ### 4. Generate Daily Access Token
-Zerodha Kite requires a fresh access token each trading day. Run:
+Run the token updater for your chosen broker:
 ```bash
+# For Zerodha Kite (default):
 python update_token.py
+
+# For Fyers API v3:
+python update_token.py --broker fyers
 ```
-- **Automated Mode**: If you filled in `KITE_USER_ID`, `KITE_PASSWORD`, and `KITE_TOTP_SECRET`, it logs in headlessly, generates the access token, and saves it to `access_token.txt` in ~2 seconds.
-- **Manual Web Mode**: If credentials are not provided, it prints the Kite login URL. Open it in your browser, log in, copy the redirected URL or `request_token`, and paste it into the console.
+- **Kite Automated Mode**: If `KITE_USER_ID`, `KITE_PASSWORD`, and `KITE_TOTP_SECRET` are set, it logs in headlessly and saves `access_token.txt`.
+- **Fyers / Manual Web Mode**: Prints the broker OAuth login URL, exchanges `request_token` / `auth_code`, and writes `access_token.txt` or `fyers_access_token.txt`.
 
 ### 5. Launch the Terminal
 #### On Windows:
@@ -147,7 +159,7 @@ Double-click `start_terminal.bat` (or run it from PowerShell/CMD).
 #### On Linux / macOS / Manual Command Line:
 Open two terminal tabs:
 ```bash
-# Terminal 1: Start Real-Time Tick Streamer
+# Terminal 1: Start Real-Time Tick Streamer (--broker kite | fyers)
 python data_fetcher.py
 
 # Terminal 2: Start Flask Backend Server
@@ -161,8 +173,10 @@ Open your browser at **`http://localhost:8050`**.
 
 ```
 kite_orderflow/
-├── config.py                 # Central configuration (API keys, ports, paths)
-├── update_token.py           # Automated or interactive Kite token updater
+├── config.py                 # Central configuration (Kite/Fyers credentials, ports, paths)
+├── update_token.py           # Automated or interactive Kite/Fyers token updater
+├── fyers_client.py           # Fyers API v3 compatibility client & live WebSocket bridge
+├── nse_participant_oi.py     # NSE EOD participant-wise OI fetcher, conservation checker & DoD cache
 ├── data_fetcher.py           # WebSocket tick streamer & orderflow processor
 ├── backend_server.py         # Flask REST API & TradingView charting engine
 ├── smc_orderflow_indicators.py # Pure-python SMC & orderflow indicator formulas

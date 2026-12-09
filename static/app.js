@@ -557,10 +557,177 @@ function updateInspectorBanners(timeSec) {
         futOiInfoEl.innerHTML = `Fut OI Δ: <span style="color:${foiCol};">${foiVal >= 0 ? '+' : ''}${foiVal.toLocaleString()}L</span> ${tag} &bull; Cum: <span style="color:#00e5ff;">${foiCum >= 0 ? '+' : ''}${foiCum.toLocaleString()}L</span> &bull; Total: <strong>${foiTot.toLocaleString()}L</strong>${rapidBadge}`;
     }
 
-    // 7. Institutional Options & Futures Capital & Orderflow Dashboards (Bottom)
+    // 7. Aggressive Options, Futures & NSE EOD Participant OI Dashboards (Bottom)
     updateBottomOrderflowDashboard(timeSec);
     updateBottomFuturesDashboard(timeSec);
+    if (typeof updateNseParticipantOiPanel === 'function') {
+        updateNseParticipantOiPanel(timeSec);
+    }
     updateStrikeOiBoard(timeSec);
+}
+
+let nseParticipantData = null;
+let nseParticipantPinnedIdx = null;
+let nseParticipantLastFetch = 0;
+
+function formatNseContracts(val) {
+    const n = Number(val) || 0;
+    const sign = n > 0 ? '+' : n < 0 ? '-' : '';
+    const abs = Math.abs(n);
+    if (abs >= 100000) return `${sign}${(abs / 1000).toFixed(0)}K`;
+    if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(1)}K`;
+    return `${sign}${abs}`;
+}
+
+function buildNseBarCellHtml(dodVal, netVal, maxAbs, kindLabel) {
+    const dod = Number(dodVal) || 0;
+    const net = Number(netVal) || 0;
+    const col = dod > 0 ? '#00e676' : dod < 0 ? '#ff5252' : '#94a3b8';
+    const pct = Math.min(50, Math.round((Math.abs(dod) / Math.max(1, maxAbs)) * 50));
+    const leftPct = dod >= 0 ? 50 : 50 - pct;
+    const titleText = `${kindLabel}: DoD ${dod >= 0 ? '+' : ''}${dod.toLocaleString()} | Total Net ${net >= 0 ? '+' : ''}${net.toLocaleString()} contracts`;
+    return `
+        <div title="${titleText}" style="display:flex; flex-direction:column; gap:2px;">
+            <div style="text-align:center; font-size:10px; font-weight:bold; color:${col}; line-height:1;">
+                ${formatNseContracts(dod)}
+            </div>
+            <div style="position:relative; height:5px; background:#1c2333; border-radius:2px; overflow:hidden;">
+                <div style="position:absolute; left:50%; top:0; bottom:0; width:1px; background:#475569; z-index:1;"></div>
+                <div style="position:absolute; left:${leftPct}%; top:0; bottom:0; width:${pct}%; background:${col};"></div>
+            </div>
+        </div>
+    `;
+}
+
+async function fetchNseParticipantOi() {
+    try {
+        const res = await fetch('/api/nse/participant-oi');
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json && Array.isArray(json.days) && json.days.length > 0) {
+            nseParticipantData = json;
+            nseParticipantLastFetch = Date.now();
+            updateNseParticipantOiPanel(currentHoverTime);
+        }
+    } catch (e) { }
+}
+
+function stepNseParticipantDate(delta) {
+    if (!nseParticipantData || !Array.isArray(nseParticipantData.days) || nseParticipantData.days.length === 0) return;
+    const total = nseParticipantData.days.length;
+    const curIdx = (nseParticipantPinnedIdx != null) ? nseParticipantPinnedIdx : (total - 1);
+    const nextIdx = Math.max(0, Math.min(total - 1, curIdx + delta));
+    // Stepping right past the latest day returns to automatic crosshair/session date tracking
+    nseParticipantPinnedIdx = (delta > 0 && curIdx === total - 1) ? null : nextIdx;
+    updateNseParticipantOiPanel(currentHoverTime);
+}
+
+function updateNseParticipantOiPanel(timeSec) {
+    const rowsEl = document.getElementById('nse-oi-rows');
+    const dateBadgeEl = document.getElementById('nse-oi-date-badge');
+    const syncNoteEl = document.getElementById('nse-oi-sync-note');
+    if (!rowsEl || !dateBadgeEl) return;
+
+    if (!nseParticipantData || !Array.isArray(nseParticipantData.days) || nseParticipantData.days.length === 0) {
+        return;
+    }
+
+    const days = nseParticipantData.days;
+    let selectedIdx = days.length - 1;
+    let isMatchedSession = false;
+
+    if (nseParticipantPinnedIdx != null && nseParticipantPinnedIdx >= 0 && nseParticipantPinnedIdx < days.length) {
+        selectedIdx = nseParticipantPinnedIdx;
+        isMatchedSession = true;
+    } else {
+        let targetSec = timeSec;
+        if (!targetSec && latestChartData && latestChartData.candles && latestChartData.candles.length > 0) {
+            targetSec = latestChartData.candles[latestChartData.candles.length - 1].time;
+        }
+        if (targetSec) {
+            const isoDate = new Date(Number(targetSec) * 1000).toISOString().slice(0, 10);
+            const foundIdx = days.findIndex(d => d.date === isoDate);
+            if (foundIdx >= 0) {
+                selectedIdx = foundIdx;
+                isMatchedSession = true;
+            }
+        }
+    }
+
+    const entry = days[selectedIdx];
+    const fmtShort = dStr => (dStr && dStr.length === 10) ? `${dStr.slice(8, 10)}/${dStr.slice(5, 7)}` : '--';
+    dateBadgeEl.textContent = isMatchedSession
+        ? `EOD ${fmtShort(entry.date)} vs ${fmtShort(entry.prev_date)}`
+        : `Latest EOD ${fmtShort(entry.date)} (vs ${fmtShort(entry.prev_date)})`;
+    dateBadgeEl.style.borderColor = (nseParticipantPinnedIdx != null) ? '#ffd600' : '#00e5ff';
+    dateBadgeEl.style.color = (nseParticipantPinnedIdx != null) ? '#ffd600' : '#00e5ff';
+
+    const prevBtn = document.getElementById('nse-oi-prev');
+    const nextBtn = document.getElementById('nse-oi-next');
+    if (prevBtn) prevBtn.style.opacity = selectedIdx <= 0 ? '0.4' : '1';
+    if (nextBtn) nextBtn.style.opacity = (selectedIdx >= days.length - 1 && nseParticipantPinnedIdx == null) ? '0.4' : '1';
+
+    // Update alignment strip comparing FII+Pro Futures DoD with that exact date's Futures/Options aggressive flow
+    if (syncNoteEl) {
+        const fiiProFut = Number(entry.fii_pro_fut_dod) || 0;
+        const fiiProCe = Number(entry.fii_pro_ce_dod) || 0;
+        const fiiProPe = Number(entry.fii_pro_pe_dod) || 0;
+
+        let dayFutNet = null;
+        if (latestChartData && Array.isArray(latestChartData.fut_cvd)) {
+            let futSum = 0;
+            let foundBars = 0;
+            for (const pt of latestChartData.fut_cvd) {
+                if (new Date(Number(pt.time) * 1000).toISOString().slice(0, 10) === entry.date) {
+                    futSum += Number(pt.net_cr) || 0;
+                    foundBars++;
+                }
+            }
+            if (foundBars > 0) dayFutNet = futSum;
+        }
+
+        let badgeText = 'Prior EOD';
+        let badgeCol = '#94a3b8';
+        if (isMatchedSession && dayFutNet != null) {
+            const flowSign = dayFutNet >= 0 ? 1 : -1;
+            const eodSign = fiiProFut >= 0 ? 1 : -1;
+            if (Math.abs(fiiProFut) < 500) {
+                badgeText = 'Flat EOD Fut';
+                badgeCol = '#ffd600';
+            } else if (flowSign === eodSign) {
+                badgeText = flowSign > 0 ? 'Fut Agrees (Bullish)' : 'Fut Agrees (Bearish)';
+                badgeCol = '#00e676';
+            } else {
+                badgeText = 'Fut Diverges vs Flow';
+                badgeCol = '#ff9100';
+            }
+        }
+        syncNoteEl.innerHTML = `
+            <span>FII+Pro: <strong style="color:${fiiProFut >= 0 ? '#00e676' : '#ff5252'};">Fut ${formatNseContracts(fiiProFut)}</strong> &bull; CE ${formatNseContracts(fiiProCe)} &bull; PE ${formatNseContracts(fiiProPe)}</span>
+            <span id="nse-oi-align-badge" style="padding:1px 5px; border-radius:3px; font-weight:bold; border:1px solid ${badgeCol}; color:${badgeCol}; white-space:nowrap;">${badgeText}</span>
+        `;
+    }
+
+    const order = [
+        { key: 'FII', color: '#ffca28' },
+        { key: 'Pro', color: '#00e5ff' },
+        { key: 'DII', color: '#b388ff' },
+        { key: 'Client', color: '#cbd5e1' }
+    ];
+    const maxFut = Math.max(1, Number(entry.max_fut_abs) || 1);
+    const maxOpt = Math.max(1, Number(entry.max_opt_abs) || 1);
+
+    rowsEl.innerHTML = order.map(({ key, color }) => {
+        const p = (entry.participants && entry.participants[key]) || {};
+        return `
+            <div style="display:grid; grid-template-columns:44px 1fr 1fr 1fr; gap:6px; align-items:center;">
+                <span style="font-size:10.5px; font-weight:bold; color:${color};">${key}</span>
+                ${buildNseBarCellHtml(p.fut_dod, p.fut_net, maxFut, `${key} Idx Fut`)}
+                ${buildNseBarCellHtml(p.ce_dod, p.ce_net, maxOpt, `${key} Idx CE`)}
+                ${buildNseBarCellHtml(p.pe_dod, p.pe_net, maxOpt, `${key} Idx PE`)}
+            </div>
+        `;
+    }).join('');
 }
 
 function updateBottomOrderflowDashboard(timeSec) {
@@ -2790,6 +2957,8 @@ async function updateLoop() {
     initStrikeOiCanvasEvents();
     applySubchartLayouts();
     handleResize();
+    fetchNseParticipantOi();
+    setInterval(fetchNseParticipantOi, 300000);
     await renderTvCharts();
     updateTimeout = setTimeout(updateLoop, 2000);
 })();

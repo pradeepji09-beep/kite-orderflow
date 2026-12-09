@@ -10,6 +10,11 @@ Tip: Never commit your API Secret or active tokens to public GitHub repositories
 import os
 
 # ==============================================================================
+# 0. BROKER PROVIDER SELECTION ("kite" or "fyers")
+# ==============================================================================
+BROKER_PROVIDER = os.getenv("BROKER_PROVIDER", "kite").strip().lower()
+
+# ==============================================================================
 # 1. KITE CONNECT CREDENTIALS
 # ==============================================================================
 KITE_API_KEY = os.getenv("KITE_API_KEY", "your_kite_api_key_here")
@@ -23,6 +28,14 @@ KITE_ACCESS_TOKEN = os.getenv("KITE_ACCESS_TOKEN", "")
 KITE_USER_ID = os.getenv("KITE_USER_ID", "")
 KITE_PASSWORD = os.getenv("KITE_PASSWORD", "")
 KITE_TOTP_SECRET = os.getenv("KITE_TOTP_SECRET", "")  # e.g. base32 secret from Zerodha 2FA
+
+# ==============================================================================
+# 1B. FYERS API v3 CREDENTIALS (when BROKER_PROVIDER = "fyers")
+# ==============================================================================
+FYERS_CLIENT_ID = os.getenv("FYERS_CLIENT_ID", "your_fyers_client_id_here")
+FYERS_SECRET_KEY = os.getenv("FYERS_SECRET_KEY", "your_fyers_secret_key_here")
+FYERS_REDIRECT_URI = os.getenv("FYERS_REDIRECT_URI", "https://trade.fyers.in/api-login/redirect-uri/index.html")
+FYERS_ACCESS_TOKEN = os.getenv("FYERS_ACCESS_TOKEN", "")
 
 # ==============================================================================
 # 2. SERVER & NETWORK SETTINGS
@@ -64,4 +77,20 @@ def get_access_token():
     if KITE_ACCESS_TOKEN and KITE_ACCESS_TOKEN != "your_kite_access_token_here":
         return KITE_ACCESS_TOKEN
     return os.getenv("KITE_ACCESS_TOKEN", "")
+
+
+def get_fyers_access_token():
+    """Returns the active Fyers v3 access token from file, env, or config."""
+    token_file = os.path.join(BASE_DIR, "fyers_access_token.txt")
+    if os.path.exists(token_file):
+        try:
+            with open(token_file, "r") as f:
+                token = f.read().strip()
+                if token:
+                    return token
+        except Exception:
+            pass
+    if FYERS_ACCESS_TOKEN and FYERS_ACCESS_TOKEN != "your_fyers_access_token_here":
+        return FYERS_ACCESS_TOKEN
+    return os.getenv("FYERS_ACCESS_TOKEN", "")
 

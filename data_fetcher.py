@@ -10,6 +10,7 @@ Connects to Zerodha Kite WebSocket API (KiteTicker) in full mode.
 - Includes automated reconnection watchdog and end-of-day market-close auto-shutdown.
 """
 
+import argparse
 import time
 import os
 import sys
@@ -29,17 +30,16 @@ except ImportError:
     sys.exit(1)
 
 import config
+from fyers_client import FyersCompatClient, FyersCompatTicker
 
 # ==========================================
 # CONFIGURATION & ACCESS TOKEN
 # ==========================================
+BROKER_PROVIDER = getattr(config, "BROKER_PROVIDER", "kite").strip().lower()
 KITE_API_KEY = config.KITE_API_KEY
-KITE_ACCESS_TOKEN = config.get_access_token()
-
-if not KITE_ACCESS_TOKEN:
-    print("\n[-] No valid Kite access token found!")
-    print("[-] Please run 'python update_token.py' first to authenticate.\n")
-    sys.exit(1)
+KITE_ACCESS_TOKEN = config.get_access_token() if BROKER_PROVIDER == "kite" else ""
+FYERS_CLIENT_ID = getattr(config, "FYERS_CLIENT_ID", "")
+FYERS_ACCESS_TOKEN = config.get_fyers_access_token() if BROKER_PROVIDER == "fyers" else ""
 
 OUTPUT_DIR = config.DATA_DIR
 for idx in ["nifty", "banknifty", "sensex", "stocks"]:
@@ -344,6 +344,11 @@ def get_expiry_and_atm(kite, index_cfg):
     return next_expiry, atm_strike, expiry_options
 
 def main():
+    parser = argparse.ArgumentParser(description="Live Tick & Orderflow Streamer (Kite / Fyers)")
+    parser.add_argument("--broker", choices=["kite", "fyers"], default=BROKER_PROVIDER)
+    args = parser.parse_args()
+    provider = args.broker
+
     # Terminate any duplicate data_fetcher instances to release local ports
     try:
         import psutil
@@ -359,16 +364,30 @@ def main():
     except Exception:
         pass
 
-    print("Initializing Kite API...")
-    kite = KiteConnect(api_key=KITE_API_KEY)
-    kite.set_access_token(KITE_ACCESS_TOKEN)
-    
+    if provider == "fyers":
+        fyers_token = FYERS_ACCESS_TOKEN or config.get_fyers_access_token()
+        if not fyers_token:
+            print("\n[-] No valid Fyers access token found!")
+            print("[-] Please run 'python update_token.py --broker fyers' first to authenticate.\n")
+            sys.exit(1)
+        print("Initializing Fyers API v3...")
+        kite = FyersCompatClient(client_id=FYERS_CLIENT_ID, access_token=fyers_token)
+    else:
+        kite_token = KITE_ACCESS_TOKEN or config.get_access_token()
+        if not kite_token:
+            print("\n[-] No valid Kite access token found!")
+            print("[-] Please run 'python update_token.py' first to authenticate.\n")
+            sys.exit(1)
+        print("Initializing Kite API...")
+        kite = KiteConnect(api_key=KITE_API_KEY)
+        kite.set_access_token(kite_token)
+
     try:
         profile = kite.profile()
-        print(f"Logged in as {profile.get('user_name', 'Unknown')} ({profile.get('user_id', '')})")
+        print(f"Logged in as {profile.get('user_name', 'Unknown')} ({profile.get('user_id', '')}) [{provider.upper()}]")
     except Exception as e:
-        print(f"Failed to authenticate with Kite: {e}")
-        print("Please run 'python update_token.py' to generate a fresh token.")
+        print(f"Failed to authenticate with {provider.upper()}: {e}")
+        print(f"Please run 'python update_token.py --broker {provider}' to generate a fresh token.")
         return
 
     indices = {
@@ -418,9 +437,12 @@ def main():
             "subscribed_strikes": set(target_strikes),
         }
 
-    print(f"Found {len(token_to_symbol)} Total Instruments. Subscribing to Kite Live Stream...")
+    print(f"Found {len(token_to_symbol)} Total Instruments. Subscribing to {provider.upper()} Live Stream...")
 
-    kws = KiteTicker(KITE_API_KEY, KITE_ACCESS_TOKEN, reconnect=True, reconnect_max_tries=300, reconnect_max_delay=30)
+    if provider == "fyers":
+        kws = FyersCompatTicker(kite, FYERS_CLIENT_ID, config.get_fyers_access_token())
+    else:
+        kws = KiteTicker(KITE_API_KEY, config.get_access_token(), reconnect=True, reconnect_max_tries=300, reconnect_max_delay=30)
     kws.on_ticks = on_ticks
     kws.on_connect = on_connect
     kws.on_close = on_close
