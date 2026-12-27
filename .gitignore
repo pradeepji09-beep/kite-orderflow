@@ -21,6 +21,11 @@ logs/
 *.pkl
 *.log
 
+# Include bundled 10-day sample ticks for out-of-the-box testing
+!sample_data/
+!sample_data/**/
+!sample_data/**/*.csv.gz
+
 # IDE & OS Specific
 .DS_Store
 Thumbs.db

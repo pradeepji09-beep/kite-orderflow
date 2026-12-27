@@ -52,9 +52,12 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 CACHE_DIR = os.path.join(DATA_DIR, "cache")
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
+SAMPLE_DATA_DIR = os.path.join(BASE_DIR, "sample_data", "tick_vps")
 
-# Optional: Path to external historical tick database (if any)
-HISTORICAL_DATA_DIR = os.getenv("HISTORICAL_DATA_DIR", "")
+# Optional: Path to external historical tick database; defaults to bundled 10-day sample_data/tick_vps
+HISTORICAL_DATA_DIR = os.getenv("HISTORICAL_DATA_DIR", "").strip()
+if not HISTORICAL_DATA_DIR and os.path.exists(SAMPLE_DATA_DIR):
+    HISTORICAL_DATA_DIR = SAMPLE_DATA_DIR
 
 # Ensure directories exist
 for d in [DATA_DIR, CACHE_DIR, LOGS_DIR]:

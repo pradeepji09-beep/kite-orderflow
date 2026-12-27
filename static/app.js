@@ -1064,6 +1064,15 @@ function formatLotsShort(v) {
     return String(Math.round(v));
 }
 
+function formatOiQty(v) {
+    const absV = Math.abs(v);
+    const sign = v < 0 ? '-' : '';
+    if (absV >= 10000000) return sign + (absV / 10000000).toFixed(2) + ' Cr';
+    if (absV >= 100000) return sign + (absV / 100000).toFixed(2) + ' L';
+    if (absV >= 1000) return sign + (absV / 1000).toFixed(1) + ' K';
+    return String(Math.round(v));
+}
+
 function getQuadTagColor(q) {
     if (q === 'LB') return '#00e676';
     if (q === 'SB') return '#ff1744';
@@ -1115,19 +1124,19 @@ function updateStrikeOiBoard(timeSec) {
     const chgPe = (strikeOiMode === 'interval' ? frame.pbd : frame.psd).reduce((a, b) => a + b, 0);
     const chgCe = (strikeOiMode === 'interval' ? frame.cbd : frame.csd).reduce((a, b) => a + b, 0);
 
-    setElText('soi-tot-pe', formatLotsShort(totPe));
-    setElText('soi-tot-ce', formatLotsShort(totCe));
+    setElText('soi-tot-pe', formatOiQty(totPe));
+    setElText('soi-tot-ce', formatOiQty(totCe));
 
     const chgPeEl = document.getElementById('soi-chg-pe');
     if (chgPeEl) {
         const s = chgPe >= 0 ? '+' : '';
-        chgPeEl.textContent = `(${s}${formatLotsShort(chgPe)})`;
+        chgPeEl.textContent = `(${s}${formatOiQty(chgPe)})`;
         chgPeEl.style.color = chgPe >= 0 ? '#00e676' : '#ff9100';
     }
     const chgCeEl = document.getElementById('soi-chg-ce');
     if (chgCeEl) {
         const s = chgCe >= 0 ? '+' : '';
-        chgCeEl.textContent = `(${s}${formatLotsShort(chgCe)})`;
+        chgCeEl.textContent = `(${s}${formatOiQty(chgCe)})`;
         chgCeEl.style.color = chgCe >= 0 ? '#ff5252' : '#00e5ff';
     }
 
@@ -1143,8 +1152,8 @@ function updateStrikeOiBoard(timeSec) {
     // 3. Above vs Below Spot Weight & Strongest Walls
     const wEl = document.getElementById('soi-weight-summary');
     if (wEl) {
-        const abvTag = frame.ac >= 0 ? `<span style="color:#00e676;">▲+${formatLotsShort(frame.ac)} Growing</span>` : `<span style="color:#ff9100;">▼${formatLotsShort(frame.ac)} Draining</span>`;
-        const belTag = frame.bc >= 0 ? `<span style="color:#00e676;">▲+${formatLotsShort(frame.bc)} Growing</span>` : `<span style="color:#ff9100;">▼${formatLotsShort(frame.bc)} Draining</span>`;
+        const abvTag = frame.ac >= 0 ? `<span style="color:#00e676;">▲+${formatOiQty(frame.ac)} Growing</span>` : `<span style="color:#ff9100;">▼${formatOiQty(frame.ac)} Draining</span>`;
+        const belTag = frame.bc >= 0 ? `<span style="color:#00e676;">▲+${formatOiQty(frame.bc)} Growing</span>` : `<span style="color:#ff9100;">▼${formatOiQty(frame.bc)} Draining</span>`;
         wEl.innerHTML = `Above: <strong>${frame.ap}%</strong> (${abvTag}) &bull; Below: <strong>${frame.bp}%</strong> (${belTag})`;
     }
 
@@ -1164,8 +1173,8 @@ function updateStrikeOiBoard(timeSec) {
     }
     const wallsEl = document.getElementById('soi-walls-summary');
     if (wallsEl) {
-        const peState = maxPeChg >= 0 ? `Growing +${formatLotsShort(maxPeChg)}` : `Draining ${formatLotsShort(maxPeChg)}`;
-        const ceState = maxCeChg >= 0 ? `Growing +${formatLotsShort(maxCeChg)}` : `Draining ${formatLotsShort(maxCeChg)}`;
+        const peState = maxPeChg >= 0 ? `Growing +${formatOiQty(maxPeChg)}` : `Draining ${formatOiQty(maxPeChg)}`;
+        const ceState = maxCeChg >= 0 ? `Growing +${formatOiQty(maxCeChg)}` : `Draining ${formatOiQty(maxCeChg)}`;
         wallsEl.innerHTML = `<span style="color:#00e676;">Sup ${maxPeStrike}PE</span> (${peState}) &bull; <span style="color:#ff5252;">Res ${maxCeStrike}CE</span> (${ceState})`;
     }
 
@@ -1268,7 +1277,7 @@ function renderStrikeOiCanvas(frame, maxPeStrike, maxCeStrike) {
             ctx.lineTo(w - padRight, y);
             ctx.stroke();
             ctx.setLineDash([]);
-            ctx.fillText(formatLotsShort(val), padLeft - 6, y + 3);
+            ctx.fillText(formatOiQty(val), padLeft - 6, y + 3);
         }
 
         // Helper for striped pattern fill
@@ -1399,7 +1408,7 @@ function renderStrikeOiCanvas(frame, maxPeStrike, maxCeStrike) {
         ctx.textAlign = 'right';
         [maxAbs, maxAbs / 2, 0, -maxAbs / 2, -maxAbs].forEach(v => {
             const y = yFor(v);
-            ctx.fillText(formatLotsShort(v), padLeft - 6, y + 3);
+            ctx.fillText(formatOiQty(v), padLeft - 6, y + 3);
         });
 
         for (let i = 0; i < n; i++) {
@@ -1521,15 +1530,15 @@ function initStrikeOiCanvasEvents() {
             </div>
             <div style="margin-bottom:5px;">
                 <div style="color:#ff5252; font-weight:bold;">CALL (${f.k[i]}CE) <span style="color:${getQuadTagColor(qCe)};">[${qCe}]</span></div>
-                <div>Total OI: <strong>${formatLotsShort(f.co[i])}L</strong> &bull; Bar Δ: <strong>${f.cbd[i] >= 0 ? '+' : ''}${formatLotsShort(f.cbd[i])}L</strong> &bull; Ses Δ: <strong>${f.csd[i] >= 0 ? '+' : ''}${formatLotsShort(f.csd[i])}L</strong></div>
-                <div>Bar Flow: <span style="color:#00e676;">Buy ${formatLotsShort(f.cb[i])}</span> / <span style="color:#ff1744;">Sell ${formatLotsShort(f.cs[i])}</span> (Net: ${ceNet >= 0 ? '+' : ''}${formatLotsShort(ceNet)})</div>
-                <div style="color:#94a3b8; font-size:10px;">Day Flow: Buy ${formatLotsShort(f.ccb[i])} / Sell ${formatLotsShort(f.ccs[i])} (Net: ${ceSesNet >= 0 ? '+' : ''}${formatLotsShort(ceSesNet)})</div>
+                <div>Total OI: <strong>${formatOiQty(f.co[i])}</strong> &bull; Bar Δ: <strong>${f.cbd[i] >= 0 ? '+' : ''}${formatOiQty(f.cbd[i])}</strong> &bull; Ses Δ: <strong>${f.csd[i] >= 0 ? '+' : ''}${formatOiQty(f.csd[i])}</strong></div>
+                <div>Bar Flow (Lots): <span style="color:#00e676;">Buy ${formatLotsShort(f.cb[i])}</span> / <span style="color:#ff1744;">Sell ${formatLotsShort(f.cs[i])}</span> (Net: ${ceNet >= 0 ? '+' : ''}${formatLotsShort(ceNet)})</div>
+                <div style="color:#94a3b8; font-size:10px;">Day Flow (Lots): Buy ${formatLotsShort(f.ccb[i])} / Sell ${formatLotsShort(f.ccs[i])} (Net: ${ceSesNet >= 0 ? '+' : ''}${formatLotsShort(ceSesNet)})</div>
             </div>
             <div>
                 <div style="color:#00e676; font-weight:bold;">PUT (${f.k[i]}PE) <span style="color:${getQuadTagColor(qPe)};">[${qPe}]</span></div>
-                <div>Total OI: <strong>${formatLotsShort(f.po[i])}L</strong> &bull; Bar Δ: <strong>${f.pbd[i] >= 0 ? '+' : ''}${formatLotsShort(f.pbd[i])}L</strong> &bull; Ses Δ: <strong>${f.psd[i] >= 0 ? '+' : ''}${formatLotsShort(f.psd[i])}L</strong></div>
-                <div>Bar Flow: <span style="color:#e040fb;">Buy ${formatLotsShort(f.pb[i])}</span> / <span style="color:#00e5ff;">Sell ${formatLotsShort(f.ps[i])}</span> (Net: ${peNet >= 0 ? '+' : ''}${formatLotsShort(peNet)})</div>
-                <div style="color:#94a3b8; font-size:10px;">Day Flow: Buy ${formatLotsShort(f.pcb[i])} / Sell ${formatLotsShort(f.pcs[i])} (Net: ${peSesNet >= 0 ? '+' : ''}${formatLotsShort(peSesNet)})</div>
+                <div>Total OI: <strong>${formatOiQty(f.po[i])}</strong> &bull; Bar Δ: <strong>${f.pbd[i] >= 0 ? '+' : ''}${formatOiQty(f.pbd[i])}</strong> &bull; Ses Δ: <strong>${f.psd[i] >= 0 ? '+' : ''}${formatOiQty(f.psd[i])}</strong></div>
+                <div>Bar Flow (Lots): <span style="color:#e040fb;">Buy ${formatLotsShort(f.pb[i])}</span> / <span style="color:#00e5ff;">Sell ${formatLotsShort(f.ps[i])}</span> (Net: ${peNet >= 0 ? '+' : ''}${formatLotsShort(peNet)})</div>
+                <div style="color:#94a3b8; font-size:10px;">Day Flow (Lots): Buy ${formatLotsShort(f.pcb[i])} / Sell ${formatLotsShort(f.pcs[i])} (Net: ${peSesNet >= 0 ? '+' : ''}${formatLotsShort(peSesNet)})</div>
             </div>
         `;
         tooltip.style.display = 'block';

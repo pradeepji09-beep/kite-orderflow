@@ -375,11 +375,14 @@ def backfill_missing_morning_data(df):
                 if not token:
                     continue
                 try:
-                    hist = kite.historical_data(token, today_915.strftime("%Y-%m-%d %H:%M:%S"), first_tick.strftime("%Y-%m-%d %H:%M:%S"), "minute")
+                    hist = kite.historical_data(token, today_915.strftime("%Y-%m-%d %H:%M:%S"), first_tick.strftime("%Y-%m-%d %H:%M:%S"), "minute", oi=True)
                     if hist:
                         hdf = pd.DataFrame(hist)
                         hdf.rename(columns={'date': 'timestamp', 'close': 'ltp'}, inplace=True)
                         hdf['symbol'] = sym
+                        if 'oi' in hdf.columns:
+                            nz_hdf = pd.to_numeric(hdf['oi'], errors='coerce').replace(0, np.nan).dropna()
+                            hdf['open_oi'] = float(nz_hdf.iloc[0]) if not nz_hdf.empty else np.nan
                         backfill_dfs.append(hdf)
                 except Exception as e:
                     print(f"Failed to backfill {sym}: {e}")
@@ -427,7 +430,11 @@ def load_multi_day_tick_data(index_name, days=10):
 
     base_dir = getattr(user_config, "HISTORICAL_DATA_DIR", "")
     if not base_dir or not os.path.exists(base_dir):
-        return None
+        sample_fallback = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample_data", "tick_vps")
+        if os.path.exists(sample_fallback):
+            base_dir = sample_fallback
+        else:
+            return None
 
     # Get available sorted dates
     dates = sorted([d for d in os.listdir(base_dir) if re.match(r'^\d{4}-\d{2}-\d{2}$', d)])
@@ -553,6 +560,12 @@ def load_multi_day_tick_data(index_name, days=10):
                 odf['timestamp'] = pd.to_datetime(odf['timestamp'], format='mixed', errors='coerce').dt.tz_localize(None)
                 odf.dropna(subset=['timestamp'], inplace=True)
                 odf.set_index('timestamp', inplace=True)
+                sym_open_oi = 0.0
+                if 'oi' in odf.columns:
+                    _pre_odf = odf.between_time('09:00', '15:30')
+                    _nz_odf = pd.to_numeric(_pre_odf['oi'], errors='coerce').replace(0, np.nan).dropna()
+                    if not _nz_odf.empty:
+                        sym_open_oi = float(_nz_odf.iloc[0])
                 odf = odf.between_time('09:15', '15:30')
                 if odf.empty:
                     continue
@@ -587,6 +600,7 @@ def load_multi_day_tick_data(index_name, days=10):
                 }).dropna(subset=['ltp']).reset_index()
                 res_opt.rename(columns={vol_col: 'volume'}, inplace=True)
                 res_opt['symbol'] = sym
+                res_opt['open_oi'] = sym_open_oi
 
                 # If OI was missing or 0 from tick file, fetch exact 1-minute historical OI from Kite API
                 if (not has_oi or res_opt['oi'].sum() == 0) and kite is not None:
@@ -613,6 +627,9 @@ def load_multi_day_tick_data(index_name, days=10):
                                         direction='backward'
                                     )
                                     res_opt['oi'] = res_opt['oi'].ffill().bfill().fillna(0)
+                                    _nz_h = pd.to_numeric(res_opt['oi'], errors='coerce').replace(0, np.nan).dropna()
+                                    if not _nz_h.empty:
+                                        res_opt['open_oi'] = float(_nz_h.iloc[0])
                         except Exception as ex:
                             print(f"Error fetching historical OI for {sym} on {d}: {ex}")
 
@@ -700,6 +717,13 @@ def load_tick_data(index_name):
                                 df_chunk.dropna(subset=['timestamp'], inplace=True)
                                 if not df_chunk.empty:
                                     df_chunk.set_index('timestamp', inplace=True)
+                                    sym_open_oi = {}
+                                    if 'oi' in df_chunk.columns and 'symbol' in df_chunk.columns:
+                                        _pre = df_chunk.between_time('09:00', '15:30')
+                                        _oi_num = pd.to_numeric(_pre['oi'], errors='coerce')
+                                        _valid_pre = _pre.loc[_oi_num > 0, ['symbol']].assign(_oi=_oi_num[_oi_num > 0])
+                                        if not _valid_pre.empty:
+                                            sym_open_oi = _valid_pre.groupby('symbol')['_oi'].first().to_dict()
                                     df_chunk = df_chunk.between_time('09:15', '15:30')
                                     if not df_chunk.empty:
                                         df_chunk = sanitize_raw_tick_df(df_chunk.reset_index())
@@ -707,6 +731,7 @@ def load_tick_data(index_name):
                                         spot_mask = df_chunk['symbol'] == spot_sym
                                         sp_res = df_chunk.loc[spot_mask].resample('1Min').agg({'ltp': 'last'}).dropna().reset_index()
                                         sp_res['symbol'] = spot_sym
+                                        sp_res['open_oi'] = np.nan
                                         opt_mask = ~spot_mask
                                         opts_res = df_chunk.loc[opt_mask].groupby([pd.Grouper(freq='1Min'), 'symbol']).agg({
                                             'ltp': 'last', 'volume': 'last' if 'volume' in df_chunk.columns else 'ltp',
@@ -714,6 +739,7 @@ def load_tick_data(index_name):
                                             'buy_vol': 'sum' if 'buy_vol' in df_chunk.columns else 'ltp',
                                             'sell_vol': 'sum' if 'sell_vol' in df_chunk.columns else 'ltp'
                                         }).dropna(subset=['ltp']).reset_index()
+                                        opts_res['open_oi'] = opts_res['symbol'].map(sym_open_oi).fillna(np.nan)
                                         day_res = pd.concat([sp_res, opts_res], ignore_index=True)
                                         try:
                                             day_res.to_pickle(disk_cache_file)
@@ -733,8 +759,16 @@ def load_tick_data(index_name):
                                 df_chunk.dropna(subset=['timestamp'], inplace=True)
                                 if not df_chunk.empty:
                                     df_chunk.set_index('timestamp', inplace=True)
+                                    sym_open_oi = {}
+                                    if 'oi' in df_chunk.columns and 'symbol' in df_chunk.columns:
+                                        _pre = df_chunk.between_time('09:00', '15:30')
+                                        _oi_num = pd.to_numeric(_pre['oi'], errors='coerce')
+                                        _valid_pre = _pre.loc[_oi_num > 0, ['symbol']].assign(_oi=_oi_num[_oi_num > 0])
+                                        if not _valid_pre.empty:
+                                            sym_open_oi = _valid_pre.groupby('symbol')['_oi'].first().to_dict()
                                     df_chunk = df_chunk.between_time('09:15', '15:30').reset_index()
                                     if not df_chunk.empty:
+                                        df_chunk['open_oi'] = df_chunk['symbol'].map(sym_open_oi).fillna(np.nan)
                                         df_chunk = sanitize_raw_tick_df(df_chunk)
                                         df_chunk = backfill_missing_morning_data(df_chunk)
                                         local_dfs.append(df_chunk)
@@ -2288,8 +2322,15 @@ def compute_strike_oi_frames(opts_res, ohlc, step, lot_size):
             if t_opts.empty:
                 continue
 
+            if 'open_oi' not in t_opts.columns:
+                t_opts = t_opts.copy()
+                t_opts['open_oi'] = np.nan
+            else:
+                t_opts = t_opts.copy()
+                t_opts['open_oi'] = pd.to_numeric(t_opts['open_oi'], errors='coerce').replace(0.0, np.nan)
             grp = t_opts.groupby(['timestamp', 'strike', 'opt_type'], as_index=False).agg(
                 oi=('oi', 'last'),
+                open_oi=('open_oi', 'first'),
                 buy_vol=('buy_vol', 'sum'),
                 sell_vol=('sell_vol', 'sum'),
                 opt_open=('opt_open', 'first'),
@@ -2307,9 +2348,23 @@ def compute_strike_oi_frames(opts_res, ohlc, step, lot_size):
 
             def _build_mats(sub_df):
                 oi_m = sub_df.pivot(index='timestamp', columns='strike', values='oi').reindex(index=day_ts, columns=all_strikes).ffill().fillna(0.0)
-                open_oi_s = oi_m.replace(0.0, np.nan).bfill().iloc[0].fillna(0.0)
+                fallback_open = oi_m.replace(0.0, np.nan).bfill().iloc[0].fillna(0.0)
+                if 'open_oi' in sub_df.columns:
+                    ooi_s = pd.to_numeric(
+                        sub_df.pivot(index='timestamp', columns='strike', values='open_oi')
+                        .reindex(index=day_ts, columns=all_strikes)
+                        .replace(0.0, np.nan)
+                        .bfill()
+                        .iloc[0],
+                        errors='coerce'
+                    )
+                    open_oi_s = ooi_s.where(ooi_s > 0, fallback_open).fillna(0.0)
+                else:
+                    open_oi_s = fallback_open
                 bar_d_m = oi_m.diff().fillna(0.0)
-                ses_d_m = oi_m.sub(open_oi_s, axis=1)
+                if len(bar_d_m) > 0:
+                    bar_d_m.iloc[0] = np.where((oi_m.iloc[0] > 0) & (open_oi_s > 0), oi_m.iloc[0] - open_oi_s, 0.0)
+                ses_d_m = oi_m.sub(open_oi_s, axis=1).where(oi_m > 0, 0.0)
 
                 buy_m = sub_df.pivot(index='timestamp', columns='strike', values='buy_vol').reindex(index=day_ts, columns=all_strikes).fillna(0.0)
                 sell_m = sub_df.pivot(index='timestamp', columns='strike', values='sell_vol').reindex(index=day_ts, columns=all_strikes).fillna(0.0)
@@ -2329,12 +2384,13 @@ def compute_strike_oi_frames(opts_res, ohlc, step, lot_size):
             strikes_all_arr = np.array(all_strikes, dtype=np.float64)
             spot_arr = day_ohlc['close'].values.astype(np.float64)
 
-            ce_oi_np = (ce_oi_m.values / lot_size).round().astype(np.int64)
-            pe_oi_np = (pe_oi_m.values / lot_size).round().astype(np.int64)
-            ce_bd_np = (ce_bd_m.values / lot_size).round().astype(np.int64)
-            pe_bd_np = (pe_bd_m.values / lot_size).round().astype(np.int64)
-            ce_sd_np = (ce_sd_m.values / lot_size).round().astype(np.int64)
-            pe_sd_np = (pe_sd_m.values / lot_size).round().astype(np.int64)
+            # Emit Strike OI & Deltas in raw Qty/Contracts matching Broker/Kite UI (flow stays in Lots)
+            ce_oi_np = ce_oi_m.values.round().astype(np.int64)
+            pe_oi_np = pe_oi_m.values.round().astype(np.int64)
+            ce_bd_np = ce_bd_m.values.round().astype(np.int64)
+            pe_bd_np = pe_bd_m.values.round().astype(np.int64)
+            ce_sd_np = ce_sd_m.values.round().astype(np.int64)
+            pe_sd_np = pe_sd_m.values.round().astype(np.int64)
 
             ce_b_np = (ce_b_m.values / lot_size).round().astype(np.int64)
             ce_s_np = (ce_s_m.values / lot_size).round().astype(np.int64)
@@ -2389,7 +2445,7 @@ def compute_strike_oi_frames(opts_res, ohlc, step, lot_size):
 
                 s_grid = np.linspace(k_win[0], k_win[-1], 41)
                 d1_mat = (np.log(s_grid[:, None] / k_win[None, :]) + 0.5 * (sig_sq_t ** 2)) / sig_sq_t
-                oi_net_diff = (co - po).astype(np.float64)
+                oi_net_diff = ((co - po).astype(np.float64)) / float(lot_size)
                 gex_curve = np.sum(oi_net_diff[None, :] * np.exp(-0.5 * (d1_mat ** 2)), axis=1)
 
                 d1_spot = (np.log(sp / k_win) + 0.5 * (sig_sq_t ** 2)) / sig_sq_t
@@ -2515,11 +2571,18 @@ def generate_tv_json(df, symbol, index_name, timeframe):
         opts_df.sort_index(inplace=True)
         
         # 1. Resample options with full OHLC and volume
+        if 'open_oi' not in opts_df.columns:
+            opts_df = opts_df.copy()
+            opts_df['open_oi'] = np.nan
+        else:
+            opts_df = opts_df.copy()
+            opts_df['open_oi'] = pd.to_numeric(opts_df['open_oi'], errors='coerce').replace(0.0, np.nan)
         if 'ltp' in opts_df.columns:
             opts_res = opts_df.groupby([pd.Grouper(freq=timeframe), 'symbol']).agg(
                 buy_vol=('buy_vol', 'sum'),
                 sell_vol=('sell_vol', 'sum'),
                 oi=('oi', 'last'),
+                open_oi=('open_oi', 'first'),
                 opt_open=('ltp', 'first'),
                 opt_high=('ltp', 'max'),
                 opt_low=('ltp', 'min'),
@@ -2530,7 +2593,8 @@ def generate_tv_json(df, symbol, index_name, timeframe):
             opts_res = opts_df.groupby([pd.Grouper(freq=timeframe), 'symbol']).agg(
                 buy_vol=('buy_vol', 'sum'),
                 sell_vol=('sell_vol', 'sum'),
-                oi=('oi', 'last')
+                oi=('oi', 'last'),
+                open_oi=('open_oi', 'first')
             ).reset_index()
             opts_res['opt_open'] = 0.0
             opts_res['opt_high'] = 0.0

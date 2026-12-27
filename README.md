@@ -105,7 +105,19 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
 
 ---
 
-## 🚀 Quick Start Guide
+### Zero-Config 10-Day Sample Replay (Test Immediately Without Broker Keys)
+The repository bundles **10 trading days of real NIFTY, BANKNIFTY, and SENSEX tick samples** (`SPOT`, `FUT`, and `ATM ± 4` options) under `sample_data/tick_vps/` and auto-loads them out-of-the-box:
+```bash
+git clone https://github.com/pradeepji09-beep/kite-orderflow.git
+cd kite-orderflow
+pip install -r requirements.txt
+python backend_server.py
+```
+Open **`http://localhost:8050`** to replay all 10 sessions (Spot/Futures VWAP, Gamma Flip & Net GEX, Strike OI Board, SMC Zones, and Orderflow Dashboards) with zero API setup.
+
+---
+
+## 🚀 Live Trading Setup (Kite Connect / Fyers v3)
 
 ### 1. Prerequisites
 - Python 3.10 or higher.
@@ -180,8 +192,9 @@ kite_orderflow/
 ├── data_fetcher.py           # WebSocket tick streamer & orderflow processor
 ├── backend_server.py         # Flask REST API & TradingView charting engine
 ├── smc_orderflow_indicators.py # Pure-python SMC & orderflow indicator formulas
+├── sample_data/tick_vps/     # Bundled 10-day tick samples (NIFTY, BANKNIFTY, SENSEX)
 ├── requirements.txt          # Python package dependencies
-├── .gitignore                # Excludes tokens, data, cache, and logs
+├── .gitignore                # Excludes tokens, local data, cache, and logs (allows sample_data)
 ├── start_terminal.bat        # Windows one-click startup script
 ├── stop_terminal.bat         # One-click process shutdown script
 ├── README.md                 # Project documentation
