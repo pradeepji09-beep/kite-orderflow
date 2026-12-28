@@ -14,7 +14,7 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
 
 ![Kite Institutional Orderflow Terminal](assets/terminal_overview.png)
 
-*Live Terminal Overview: Auto-expanded Spot (SMC + Session VWAP + Gamma Flip & Net GEX Strip + TPO/Volume Profiles) and Futures (Orderflow Absorptions + Futures VWAP) charts paired with restorable subchart controls and the **Strike Open Interest, Orderflow & Gamma Flip Board** directly below.*
+*Live Terminal Overview: Auto-expanded Spot (SMC + Session VWAP + Gamma Flip, Call/Put Gamma Walls & Net GEX Strip + TPO/Volume Profiles) and Futures (Orderflow Absorptions + Futures VWAP) charts paired with restorable subchart controls and the **Strike Open Interest, Orderflow, Gamma Walls & Snapshot Comparison Board** directly below.*
 
 ---
 
@@ -29,7 +29,7 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
 ![Dual Column Charts](assets/charts_dual_column.png)
 
 - **Left Column (Spot, VWAP, GEX & Dynamic Options Flow)**:
-  - **Spot Candlestick Chart**: Multi-timeframe SMC Order Blocks & Fair Value Gaps (5M, 15M, 1H, 4H), **Session VWAP** (`VWAP: ON`), **VWAP-style Gamma Flip Line & Signed Net GEX Strip** (`⚡ GEX/Flip: ON`), **TPO & Volume Profile** levels (`Profiles: ON`), and institutional iceberg markers.
+  - **Spot Candlestick Chart**: Multi-timeframe SMC Order Blocks & Fair Value Gaps (5M, 15M, 1H, 4H), **Session VWAP** (`VWAP: ON`), **VWAP-style Gamma Flip Line, Gamma-Weighted Call/Put Walls & Signed Net GEX Strip** (`⚡ GEX/Walls: ON`), **TPO & Volume Profile** levels (`Profiles: ON`), and institutional iceberg markers.
   - **Combined Options CVD Chart**: CE Buy CVD (Electric Green), PE Buy CVD (Electric Magenta), CE Sell CVD / Resistance (Laser Red), PE Sell CVD / Support (Electric Cyan), and Net Options CVD (Gold).
   - **Dynamic ATM $\pm 3$ Options OI Change**: Bar-by-bar OI additions and unwinding in standardized **Lots** with 4-quadrant regime classification (`[Long Buildup]`, `[Short Buildup]`, `[Long Unwinding]`, `[Short Covering]`).
 - **Right Column (Futures Orderflow & OI)**:
@@ -39,12 +39,13 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
 - **Dynamic Subchart Layout (`Inline` / `Below` / `Hidden`)**:
   - Toggle subcharts (`Options CVD`, `Options OI Δ`, `Futures CVD`, `Futures OI Δ`) inline below their parent charts, docked in a full-width strip underneath, or hidden completely—automatically expanding the Spot and Futures chart heights.
 
-### 3. Strike Open Interest, Orderflow & Gamma Flip Board
+### 3. Strike Open Interest, Orderflow, Gamma Walls & Snapshot Comparison Board
 
 ![Strike OI, Orderflow and Gamma Flip Board](assets/strike_oi_gex_board.png)
 
-- **Crosshair-Synchronized Across Every Loaded Session**: Hovers seamlessly over any historical or live candle (`LIVE HH:MM`) via `strike_oi_frames` to replay exact **ATM $\pm 8$** strike positioning bar by bar.
-- **Gamma Flip & Dealer Regime Banner**: Tracks live Spot relative to the zero-Gamma **Flip Level**, flagging `Pos GEX (Pin / Mean Revert)` vs `Neg GEX (Moves Extend / Run)`, **Exposure Weight (Above vs Below Spot)**, **Put/Call OI & PCR**, and **Strongest Support / Resistance Walls**.
+- **Crosshair-Synchronized Across Every Loaded Session**: Hovers seamlessly over any historical or live candle (`LIVE HH:MM`) via `strike_oi_frames` to replay exact **ATM $\pm 7$** strike positioning bar by bar.
+- **Gamma Flip, Dealer Regime & Gamma Walls Banner**: Tracks live Spot relative to the zero-Gamma **Flip Level**, flagging `Pos GEX (Absorbed / Grind)` vs `Neg GEX (Moves Extend / Run)`, **Gamma-Weighted Call & Put Walls** (`🛡️PW` / `🧱CW` overlaid directly onto `#tv-spot`), **ATM Straddle Price**, **Exposure Weight (Above vs Below Spot)**, **Put/Call OI & PCR**, and **Strongest Support / Resistance Walls**.
+- **Snapshot Comparison Mode (`T1 → T2`)**: Compare any live or hovered snapshot (`T2`) against `vs Session Open`, `vs -30 Min`, `vs -1 Hour`, `vs Prev Close`, or any pinned bar (`📌 Pin T1`) — displaying Spot & Straddle `% Δ`, Flip & Net GEX shift, Gamma Wall migration (`Held` vs rolled up/down), bidirectional strike-aligned OI migration bars, and hover tooltip diffs.
 - **Per-Strike Anatomy**: Stacked Put OI vs Call OI bars with hatched **Intraday OI Δ**, `LB`/`SB`/`SC`/`LU` quadrant classification pills, vertical **`SPOT`** reference, dashed cyan **`⚡ FLIP`** marker, and **Top Buy / Top Sell** aggressive strikes.
 
 ### 4. Aggressive Options & Futures Flow Dashboards (in ₹ Crores)
@@ -90,7 +91,7 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
                      ┌──────────────┐┌────────────────────────────┐
                      │ data/{index} ││     backend_server.py      │
                      │  Tick Files  ││  • Vectorized Resampling   │
-                     └──────┬───────┘│  • VWAP, GEX & Flip Engine │
+                     └──────┬───────┘│  • VWAP, GEX & Walls       │
                             │        │  • Strike OI / SMC Engine  │
                             └───────►│  • Flask REST API (:8050)  │
                                      └─────────────┬──────────────┘
@@ -99,7 +100,7 @@ An institutional-grade, real-time **Options & Futures Orderflow Analysis Termina
                                      ┌────────────────────────────┐
                                      │  TradingView Dual Terminal │
                                      │   (templates/index.html)   │
-                                     │   (static/app.js)          │
+                                     │   (static/app.js + Compare)│
                                      └────────────────────────────┘
 ```
 
@@ -113,7 +114,7 @@ cd kite-orderflow
 pip install -r requirements.txt
 python backend_server.py
 ```
-Open **`http://localhost:8050`** to replay all 10 sessions (Spot/Futures VWAP, Gamma Flip & Net GEX, Strike OI Board, SMC Zones, and Orderflow Dashboards) with zero API setup.
+Open **`http://localhost:8050`** to replay all 10 sessions (Spot/Futures VWAP, Gamma Flip, Call/Put Gamma Walls & Net GEX, Strike OI & Snapshot Comparison Board, SMC Zones, and Orderflow Dashboards) with zero API setup.
 
 ---
 

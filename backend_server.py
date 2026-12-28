@@ -2449,7 +2449,22 @@ def compute_strike_oi_frames(opts_res, ohlc, step, lot_size):
                 gex_curve = np.sum(oi_net_diff[None, :] * np.exp(-0.5 * (d1_mat ** 2)), axis=1)
 
                 d1_spot = (np.log(sp / k_win) + 0.5 * (sig_sq_t ** 2)) / sig_sq_t
-                gex_spot = float(np.sum(oi_net_diff * np.exp(-0.5 * (d1_spot ** 2))))
+                gamma_w = np.exp(-0.5 * (d1_spot ** 2))
+                gex_spot = float(np.sum(oi_net_diff * gamma_w))
+
+                # Gamma-weighted Call & Put Walls (Dealer Defense Zones)
+                ce_gex_k = (co.astype(np.float64) / float(lot_size)) * gamma_w
+                pe_gex_k = (po.astype(np.float64) / float(lot_size)) * gamma_w
+                ce_abv_mask = k_win >= (sp - 0.25 * step)
+                pe_bel_mask = k_win <= (sp + 0.25 * step)
+                ce_sub_idx = np.where(ce_abv_mask)[0] if ce_abv_mask.any() else np.arange(len(k_win))
+                pe_sub_idx = np.where(pe_bel_mask)[0] if pe_bel_mask.any() else np.arange(len(k_win))
+                cw_idx = int(ce_sub_idx[int(np.argmax(ce_gex_k[ce_sub_idx]))])
+                pw_idx = int(pe_sub_idx[int(np.argmax(pe_gex_k[pe_sub_idx]))])
+                call_wall_k = int(k_win[cw_idx])
+                put_wall_k = int(k_win[pw_idx])
+                call_wall_gex = round(float(ce_gex_k[cw_idx]), 1)
+                put_wall_gex = round(float(pe_gex_k[pw_idx]), 1)
 
                 flip_val = None
                 best_dist = float('inf')
@@ -2480,6 +2495,12 @@ def compute_strike_oi_frames(opts_res, ohlc, step, lot_size):
                     "fl": flip_val,
                     "gx": 1 if gex_spot >= 0 else -1,
                     "gv": round(gex_spot, 1),
+                    "cw": call_wall_k,
+                    "pw": put_wall_k,
+                    "cwg": call_wall_gex,
+                    "pwg": put_wall_gex,
+                    "sv": round(straddle_px, 1),
+                    "iv": round(sig_sq_t * 100.0, 2),
                     "ap": abv_pct,
                     "bp": bel_pct,
                     "ac": abv_chg,

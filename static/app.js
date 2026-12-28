@@ -5,7 +5,7 @@ let chartSpot, chartOptCvd, chartOptOi;
 let chartFut, chartFutCvd, chartFutOi;
 
 let seriesCandle;
-let seriesGammaFlip, seriesGexHist, seriesSpotVwap;
+let seriesGammaFlip, seriesGexHist, seriesSpotVwap, seriesCallWall, seriesPutWall;
 let seriesOptDelta, seriesCeBuyCvd, seriesPeBuyCvd, seriesCeSellCvd, seriesPeSellCvd, seriesNetOptCvd;
 let seriesCeOi, seriesPeOi, seriesCeOiCum, seriesPeOiCum;
 
@@ -141,6 +141,26 @@ function initCharts() {
         crosshairMarkerVisible: true,
         crosshairMarkerRadius: 3,
         title: 'VWAP'
+    });
+    seriesCallWall = chartSpot.addLineSeries({
+        color: 'rgba(255, 82, 82, 0.85)',
+        lineWidth: 1,
+        lineStyle: 2,
+        priceScaleId: 'right',
+        priceLineVisible: false,
+        lastValueVisible: true,
+        crosshairMarkerVisible: false,
+        title: '🧱 Call Γ-Wall'
+    });
+    seriesPutWall = chartSpot.addLineSeries({
+        color: 'rgba(0, 230, 118, 0.85)',
+        lineWidth: 1,
+        lineStyle: 2,
+        priceScaleId: 'right',
+        priceLineVisible: false,
+        lastValueVisible: true,
+        crosshairMarkerVisible: false,
+        title: '🛡️ Put Γ-Wall'
     });
     applyGexOverlayState();
 
@@ -457,7 +477,10 @@ function updateInspectorBanners(timeSec) {
             const gCol = isPos ? '#00e5ff' : '#ff9100';
             const flTxt = fr.fl != null ? fr.fl.toFixed(1) : '--';
             const gvTxt = fr.gv != null ? `${fr.gv >= 0 ? '+' : ''}${formatLotsShort(fr.gv)}` : (isPos ? '+Pos' : '-Neg');
+            const pwTxt = fr.pw != null ? fr.pw : '--';
+            const cwTxt = fr.cw != null ? fr.cw : '--';
             extraHtml += ` &bull; <span style="color:${gCol}; font-weight:bold;">⚡Flip: ${flTxt} (${gvTxt})</span>`;
+            extraHtml += ` &bull; <span style="color:#00e676;">🛡️PW:${pwTxt}</span>/<span style="color:#ff5252;">🧱CW:${cwTxt}</span>`;
         }
         spotInfoEl.innerHTML = `O: <span>${c.open.toFixed(1)}</span> &bull; H: <span>${c.high.toFixed(1)}</span> &bull; L: <span>${c.low.toFixed(1)}</span> &bull; C: <strong style="color:${col};">${c.close.toFixed(1)}</strong>${extraHtml}`;
     }
@@ -1027,12 +1050,68 @@ function setElText(id, text) {
 }
 
 // ================= STRIKE OI, BUY/SELL & GAMMA FLIP BOARD =================
-let strikeOiMode = 'session'; // 'session' | 'interval'
+let strikeOiMode = 'session'; // 'session' | 'interval' | 'compare'
+let soiComparePreset = 'off'; // 'off' | 'open' | '30m' | '1h' | 'prev_close' | 'pinned'
+let soiPinnedRefKey = null;
 let lastRenderedStrikeFrame = null;
+let lastRenderedCompareRefFrame = null;
+let lastRenderedCompareInfo = null;
 let strikeBarRegions = []; // Stores { idx, xLeft, xRight, strike } for canvas mouse hover
 
+function _formatFrameTimeLabel(keyStr, refLatestKeyStr) {
+    const d = new Date(Number(keyStr) * 1000);
+    const dLatest = new Date(Number(refLatestKeyStr) * 1000);
+    const hrs = String(d.getUTCHours()).padStart(2, '0');
+    const mins = String(d.getUTCMinutes()).padStart(2, '0');
+    const sameDay = d.getUTCFullYear() === dLatest.getUTCFullYear() &&
+        d.getUTCMonth() === dLatest.getUTCMonth() &&
+        d.getUTCDate() === dLatest.getUTCDate();
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const dateTag = sameDay ? '' : `${String(d.getUTCDate()).padStart(2, '0')} ${months[d.getUTCMonth()]} `;
+    return `${dateTag}${hrs}:${mins}`;
+}
+
+function _sameUtcDate(k1, k2) {
+    const d1 = new Date(Number(k1) * 1000);
+    const d2 = new Date(Number(k2) * 1000);
+    return d1.getUTCFullYear() === d2.getUTCFullYear() &&
+        d1.getUTCMonth() === d2.getUTCMonth() &&
+        d1.getUTCDate() === d2.getUTCDate();
+}
+
+function resolveCompareRefKey(keys, targetKey, frames) {
+    if (!keys || keys.length === 0 || soiComparePreset === 'off') return null;
+    if (soiComparePreset === 'pinned') {
+        return (soiPinnedRefKey && frames[soiPinnedRefKey]) ? soiPinnedRefKey : null;
+    }
+    if (soiComparePreset === 'open') {
+        return keys.find(k => _sameUtcDate(k, targetKey)) || keys[0];
+    }
+    if (soiComparePreset === 'prev_close') {
+        const tNum = Number(targetKey);
+        for (let i = keys.length - 1; i >= 0; i--) {
+            if (Number(keys[i]) < tNum && !_sameUtcDate(keys[i], targetKey)) {
+                return keys[i];
+            }
+        }
+        return null;
+    }
+    if (soiComparePreset === '30m' || soiComparePreset === '1h') {
+        const lookbackSec = soiComparePreset === '30m' ? 1800 : 3600;
+        const wanted = Number(targetKey) - lookbackSec;
+        let best = null;
+        for (const k of keys) {
+            if (!_sameUtcDate(k, targetKey)) continue;
+            if (Number(k) <= wanted) best = k;
+            else break;
+        }
+        return best || keys.find(k => _sameUtcDate(k, targetKey)) || null;
+    }
+    return null;
+}
+
 function setStrikeOiMode(mode) {
-    strikeOiMode = mode === 'interval' ? 'interval' : 'session';
+    strikeOiMode = (mode === 'interval' || mode === 'compare') ? mode : 'session';
     const btnSes = document.getElementById('soi-mode-session');
     const btnInt = document.getElementById('soi-mode-interval');
     if (btnSes && btnInt) {
@@ -1043,16 +1122,54 @@ function setStrikeOiMode(mode) {
             btnInt.style.background = '#1e293b';
             btnInt.style.color = '#cbd5e1';
             btnInt.style.borderColor = '#334155';
-        } else {
+        } else if (strikeOiMode === 'interval') {
             btnInt.style.background = '#007bff';
             btnInt.style.color = '#fff';
             btnInt.style.borderColor = '#007bff';
             btnSes.style.background = '#1e293b';
             btnSes.style.color = '#cbd5e1';
             btnSes.style.borderColor = '#334155';
+        } else {
+            btnSes.style.background = '#1e293b';
+            btnSes.style.color = '#cbd5e1';
+            btnSes.style.borderColor = '#334155';
+            btnInt.style.background = '#1e293b';
+            btnInt.style.color = '#cbd5e1';
+            btnInt.style.borderColor = '#334155';
         }
     }
     updateStrikeOiBoard(currentHoverTime);
+}
+
+function setStrikeOiComparePreset(preset) {
+    soiComparePreset = preset || 'off';
+    if (soiComparePreset === 'pinned' && !soiPinnedRefKey && latestChartData && latestChartData.strike_oi_frames) {
+        const keys = Object.keys(latestChartData.strike_oi_frames);
+        if (keys.length > 0) {
+            const kCur = currentHoverTime ? String(Number(currentHoverTime)) : keys[keys.length - 1];
+            soiPinnedRefKey = latestChartData.strike_oi_frames[kCur] ? kCur : keys[keys.length - 1];
+        }
+    }
+    const sel = document.getElementById('soi-compare-preset');
+    if (sel && sel.value !== soiComparePreset) sel.value = soiComparePreset;
+    if (soiComparePreset === 'off') {
+        if (strikeOiMode === 'compare') setStrikeOiMode('session');
+        else updateStrikeOiBoard(currentHoverTime);
+    } else {
+        setStrikeOiMode('compare');
+    }
+}
+
+function pinCurrentStrikeOiRef() {
+    if (!latestChartData || !latestChartData.strike_oi_frames) return;
+    const frames = latestChartData.strike_oi_frames;
+    const keys = Object.keys(frames);
+    if (keys.length === 0) return;
+    const latestKey = keys[keys.length - 1];
+    let pickKey = currentHoverTime ? String(Number(currentHoverTime)) : latestKey;
+    if (!frames[pickKey]) pickKey = latestKey;
+    soiPinnedRefKey = pickKey;
+    setStrikeOiComparePreset('pinned');
 }
 
 function formatLotsShort(v) {
@@ -1100,22 +1217,111 @@ function updateStrikeOiBoard(timeSec) {
     lastRenderedStrikeFrame = frame;
 
     // 1. Update Time Pill (include DD Mon when inspecting a previous session)
-    const d = new Date(Number(targetKey) * 1000);
-    const dLatest = new Date(Number(latestKey) * 1000);
-    const hrs = String(d.getUTCHours()).padStart(2, '0');
-    const mins = String(d.getUTCMinutes()).padStart(2, '0');
-    const sameDay = d.getUTCFullYear() === dLatest.getUTCFullYear() &&
-        d.getUTCMonth() === dLatest.getUTCMonth() &&
-        d.getUTCDate() === dLatest.getUTCDate();
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const dateTag = sameDay ? '' : `${String(d.getUTCDate()).padStart(2, '0')} ${months[d.getUTCMonth()]} `;
-    const tStr = `${dateTag}${hrs}:${mins}`;
+    const tStr = _formatFrameTimeLabel(targetKey, latestKey);
     const timeEl = document.getElementById('soi-time-badge');
     if (timeEl) {
         timeEl.textContent = isLatest ? `LIVE ${tStr}` : `HOVER ${tStr}`;
         timeEl.style.color = isLatest ? '#00e676' : '#00e5ff';
         timeEl.style.borderColor = isLatest ? '#00e676' : '#00e5ff';
         timeEl.style.background = isLatest ? 'rgba(0,230,118,0.12)' : 'rgba(0,229,255,0.12)';
+    }
+
+    // 1b. Resolve Snapshot Comparison (T1 -> T2)
+    const refKey = resolveCompareRefKey(keys, targetKey, frames);
+    const refFrame = (refKey && frames[refKey]) ? frames[refKey] : null;
+    lastRenderedCompareRefFrame = refFrame;
+    lastRenderedCompareInfo = null;
+
+    const pinBtn = document.getElementById('soi-pin-ref-btn');
+    if (pinBtn) {
+        if (soiComparePreset === 'pinned' && refKey) {
+            pinBtn.textContent = `📌 T1: ${_formatFrameTimeLabel(refKey, latestKey)}`;
+            pinBtn.style.background = 'rgba(2, 132, 199, 0.25)';
+            pinBtn.style.borderColor = '#38bdf8';
+            pinBtn.style.color = '#38bdf8';
+        } else {
+            pinBtn.textContent = '📌 Pin T1';
+            pinBtn.style.background = '#1e293b';
+            pinBtn.style.borderColor = '#475569';
+            pinBtn.style.color = '#ffd600';
+        }
+    }
+
+    const cmpStrip = document.getElementById('soi-compare-strip');
+    let cmpDiffByStrikeIdx = null;
+    if (cmpStrip) {
+        if (refFrame && soiComparePreset !== 'off') {
+            cmpStrip.style.display = 'flex';
+            const t1Lbl = _formatFrameTimeLabel(refKey, latestKey);
+            setElText('soi-cmp-window', `${t1Lbl} → ${tStr}`);
+
+            const spDiff = frame.sp - refFrame.sp;
+            const spSign = spDiff >= 0 ? '+' : '';
+            const sv1 = refFrame.sv || 0, sv2 = frame.sv || 0;
+            let svHtml = '';
+            if (sv1 > 0 && sv2 > 0) {
+                const svPct = ((sv2 - sv1) / sv1) * 100;
+                const svCol = svPct <= 0 ? '#00e5ff' : '#ff9100';
+                svHtml = ` &bull; Straddle: ₹${sv1.toFixed(0)}→₹${sv2.toFixed(0)} (<span style="color:${svCol};">${svPct >= 0 ? '+' : ''}${svPct.toFixed(1)}%</span>)`;
+            }
+            const spotVolEl = document.getElementById('soi-cmp-spot-vol');
+            if (spotVolEl) {
+                const spCol = spDiff >= 0 ? '#00e676' : '#ff5252';
+                spotVolEl.innerHTML = `Spot: <strong style="color:${spCol};">${spSign}${spDiff.toFixed(1)}</strong>${svHtml}`;
+            }
+
+            const cmpGexEl = document.getElementById('soi-cmp-gex');
+            if (cmpGexEl) {
+                const fl1 = refFrame.fl, fl2 = frame.fl;
+                let flTxt = 'Flip: --';
+                if (fl1 != null && fl2 != null) {
+                    const df = fl2 - fl1;
+                    flTxt = `Flip: ${Math.round(fl1)}→${Math.round(fl2)} (${df >= 0 ? '+' : ''}${Math.round(df)})`;
+                } else if (fl2 != null) {
+                    flTxt = `Flip: ${Math.round(fl2)}`;
+                }
+                const dg = (frame.gv || 0) - (refFrame.gv || 0);
+                cmpGexEl.innerHTML = `${flTxt} &bull; GEX: <span style="color:${dg >= 0 ? '#00e5ff' : '#ff9100'};">${dg >= 0 ? '+' : ''}${formatLotsShort(dg)}</span>`;
+            }
+
+            const cmpWallsEl = document.getElementById('soi-cmp-walls');
+            if (cmpWallsEl) {
+                const pw1 = refFrame.pw, pw2 = frame.pw;
+                const cw1 = refFrame.cw, cw2 = frame.cw;
+                const dPw = (pw1 != null && pw2 != null) ? (pw2 - pw1) : 0;
+                const dCw = (cw1 != null && cw2 != null) ? (cw2 - cw1) : 0;
+                const pwStr = pw2 != null ? `🛡️PW ${pw1 ?? '--'}→${pw2}${dPw !== 0 ? ` (${dPw > 0 ? '▲+' : '▼'}${dPw})` : ' (Held)'}` : '🛡️PW --';
+                const cwStr = cw2 != null ? `🧱CW ${cw1 ?? '--'}→${cw2}${dCw !== 0 ? ` (${dCw > 0 ? '▲+' : '▼'}${dCw})` : ' (Held)'}` : '🧱CW --';
+                cmpWallsEl.innerHTML = `<span style="color:#00e676;">${pwStr}</span> &bull; <span style="color:#ff5252;">${cwStr}</span>`;
+            }
+
+            // Compute aligned per-strike diffs (only for strikes present in both T1 & T2!)
+            const refIdxMap = new Map();
+            refFrame.k.forEach((rk, ri) => refIdxMap.set(rk, ri));
+            cmpDiffByStrikeIdx = frame.k.map((k, ci) => {
+                const ri = refIdxMap.get(k);
+                if (ri === undefined) return { valid: false, dPe: 0, dCe: 0, refPo: null, refCo: null };
+                return {
+                    valid: true,
+                    dPe: frame.po[ci] - refFrame.po[ri],
+                    dCe: frame.co[ci] - refFrame.co[ri],
+                    refPo: refFrame.po[ri],
+                    refCo: refFrame.co[ri],
+                };
+            });
+
+            const totDPe = cmpDiffByStrikeIdx.reduce((a, b) => a + (b.valid ? b.dPe : 0), 0);
+            const totDCe = cmpDiffByStrikeIdx.reduce((a, b) => a + (b.valid ? b.dCe : 0), 0);
+            const cmpOiEl = document.getElementById('soi-cmp-oi');
+            if (cmpOiEl) {
+                cmpOiEl.innerHTML =
+                    `<span style="color:${totDPe >= 0 ? '#00e676' : '#ff9100'};">PE Δ: ${totDPe >= 0 ? '+' : ''}${formatOiQty(totDPe)}</span> &bull; ` +
+                    `<span style="color:${totDCe >= 0 ? '#ff5252' : '#00e5ff'};">CE Δ: ${totDCe >= 0 ? '+' : ''}${formatOiQty(totDCe)}</span>`;
+            }
+            lastRenderedCompareInfo = { t1Lbl, t2Lbl: tStr, diffs: cmpDiffByStrikeIdx };
+        } else {
+            cmpStrip.style.display = 'none';
+        }
     }
 
     // 2. Telemetry Totals
@@ -1175,22 +1381,26 @@ function updateStrikeOiBoard(timeSec) {
     if (wallsEl) {
         const peState = maxPeChg >= 0 ? `Growing +${formatOiQty(maxPeChg)}` : `Draining ${formatOiQty(maxPeChg)}`;
         const ceState = maxCeChg >= 0 ? `Growing +${formatOiQty(maxCeChg)}` : `Draining ${formatOiQty(maxCeChg)}`;
-        wallsEl.innerHTML = `<span style="color:#00e676;">Sup ${maxPeStrike}PE</span> (${peState}) &bull; <span style="color:#ff5252;">Res ${maxCeStrike}CE</span> (${ceState})`;
+        const gammaTag = (frame.pw != null && frame.cw != null)
+            ? ` <span style="color:#94a3b8; font-size:10px;">| Γ-Walls: 🛡️${frame.pw} / 🧱${frame.cw}</span>`
+            : '';
+        wallsEl.innerHTML = `<span style="color:#00e676;">Sup ${maxPeStrike}PE</span> (${peState}) &bull; <span style="color:#ff5252;">Res ${maxCeStrike}CE</span> (${ceState})${gammaTag}`;
     }
 
-    // 4. Gamma Flip & Regime
+    // 4. Gamma Flip & Regime (+ ATM Straddle / IV proxy)
     const gEl = document.getElementById('soi-gamma-summary');
     if (gEl) {
+        const ivTag = frame.sv ? ` <span style="color:#94a3b8; font-size:10px;">(Straddle ₹${frame.sv.toFixed(0)})</span>` : '';
         if (frame.fl != null) {
             const diff = frame.sp - frame.fl;
             const diffSign = diff >= 0 ? '+' : '';
             const isPosGex = frame.gx >= 0;
             const gCol = isPosGex ? '#00e5ff' : '#ff9100';
             const regText = isPosGex ? 'Pos GEX (Absorbed / Grind)' : 'Neg GEX (Moves Extend / Run)';
-            gEl.innerHTML = `<span style="color:#ffd600;">${frame.fl.toLocaleString()}</span> &bull; Spot ${diff >= 0 ? 'ABOVE' : 'BELOW'} (${diffSign}${diff.toFixed(0)}) &rarr; <span style="color:${gCol};">${regText}</span>`;
+            gEl.innerHTML = `<span style="color:#ffd600;">${frame.fl.toLocaleString()}</span> &bull; Spot ${diff >= 0 ? 'ABOVE' : 'BELOW'} (${diffSign}${diff.toFixed(0)}) &rarr; <span style="color:${gCol};">${regText}</span>${ivTag}`;
         } else {
             const isPosGex = frame.gx >= 0;
-            gEl.innerHTML = `<span style="color:${isPosGex ? '#00e5ff' : '#ff9100'};">${isPosGex ? 'Pure Pos GEX (Absorbed / Grind)' : 'Pure Neg GEX (Moves Extend / Run)'}</span>`;
+            gEl.innerHTML = `<span style="color:${isPosGex ? '#00e5ff' : '#ff9100'};">${isPosGex ? 'Pure Pos GEX (Absorbed / Grind)' : 'Pure Neg GEX (Moves Extend / Run)'}</span>${ivTag}`;
         }
     }
 
@@ -1385,6 +1595,74 @@ function renderStrikeOiCanvas(frame, maxPeStrike, maxCeStrike) {
             ctx.textAlign = 'center';
             ctx.fillText(String(frame.k[i]), cx, h - 10);
         }
+    } else if (strikeOiMode === 'compare' && lastRenderedCompareInfo && lastRenderedCompareInfo.diffs) {
+        // COMPARISON MODE: Per-strike OI migration from T1 -> T2
+        const diffs = lastRenderedCompareInfo.diffs;
+        let maxAbs = 10;
+        for (let i = 0; i < n; i++) {
+            if (diffs[i].valid) {
+                maxAbs = Math.max(maxAbs, Math.abs(diffs[i].dPe), Math.abs(diffs[i].dCe));
+            }
+        }
+        maxAbs *= 1.25;
+        const yZero = padTop + plotH / 2;
+        const yFor = (val) => yZero - (val / maxAbs) * (plotH / 2);
+
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padLeft, yZero);
+        ctx.lineTo(w - padRight, yZero);
+        ctx.stroke();
+
+        ctx.fillStyle = '#64748b';
+        ctx.font = '10px sans-serif';
+        ctx.textAlign = 'right';
+        [maxAbs, maxAbs / 2, 0, -maxAbs / 2, -maxAbs].forEach(v => {
+            const y = yFor(v);
+            ctx.fillText(formatOiQty(v), padLeft - 6, y + 3);
+        });
+
+        for (let i = 0; i < n; i++) {
+            const cx = padLeft + (i + 0.5) * slotW;
+            const pxLeft = cx - gap / 2 - barW;
+            const cxLeft = cx + gap / 2;
+            strikeBarRegions.push({ idx: i, xLeft: padLeft + i * slotW, xRight: padLeft + (i + 1) * slotW, strike: frame.k[i] });
+
+            if (diffs[i].valid) {
+                const pVal = diffs[i].dPe;
+                const py = yFor(pVal);
+                ctx.fillStyle = pVal >= 0 ? '#00e676' : 'rgba(255, 145, 0, 0.78)';
+                ctx.fillRect(pxLeft, Math.min(py, yZero), barW, Math.max(1, Math.abs(py - yZero)));
+
+                const cVal = diffs[i].dCe;
+                const cy = yFor(cVal);
+                ctx.fillStyle = cVal >= 0 ? '#ff1744' : 'rgba(0, 229, 255, 0.78)';
+                ctx.fillRect(cxLeft, Math.min(cy, yZero), barW, Math.max(1, Math.abs(cy - yZero)));
+            }
+
+            if (frame.pw != null && frame.k[i] === frame.pw) {
+                ctx.fillStyle = 'rgba(0, 230, 118, 0.22)';
+                ctx.fillRect(cx - 26, 3, 52, 13);
+                ctx.fillStyle = '#00e676';
+                ctx.font = 'bold 9px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('🛡️ Put Γ', cx, 12.5);
+            }
+            if (frame.cw != null && frame.k[i] === frame.cw) {
+                ctx.fillStyle = 'rgba(255, 23, 68, 0.22)';
+                ctx.fillRect(cx - 28, 3, 56, 13);
+                ctx.fillStyle = '#ff5252';
+                ctx.font = 'bold 9px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('🧱 Call Γ', cx, 12.5);
+            }
+
+            ctx.fillStyle = Math.abs(frame.k[i] - frame.sp) < 25 ? '#ffd600' : '#94a3b8';
+            ctx.font = Math.abs(frame.k[i] - frame.sp) < 25 ? 'bold 10px sans-serif' : '10px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(String(frame.k[i]), cx, h - 10);
+        }
     } else {
         // INTERVAL MODE: Centered bidirectional bar OI Delta + Buying/Selling indicators
         let maxAbs = 10;
@@ -1522,21 +1800,30 @@ function initStrikeOiCanvasEvents() {
 
         const qCe = strikeOiMode === 'interval' ? f.cq[i] : f.csq[i];
         const qPe = strikeOiMode === 'interval' ? f.pq[i] : f.psq[i];
+        let cmpLineCe = '';
+        let cmpLinePe = '';
+        if (lastRenderedCompareInfo && lastRenderedCompareInfo.diffs && lastRenderedCompareInfo.diffs[i] && lastRenderedCompareInfo.diffs[i].valid) {
+            const dObj = lastRenderedCompareInfo.diffs[i];
+            cmpLineCe = `<div style="color:#38bdf8; font-size:10px;">Compare (${lastRenderedCompareInfo.t1Lbl}→${lastRenderedCompareInfo.t2Lbl}): ${formatOiQty(dObj.refCo)} → ${formatOiQty(f.co[i])} (${dObj.dCe >= 0 ? '+' : ''}${formatOiQty(dObj.dCe)})</div>`;
+            cmpLinePe = `<div style="color:#38bdf8; font-size:10px;">Compare (${lastRenderedCompareInfo.t1Lbl}→${lastRenderedCompareInfo.t2Lbl}): ${formatOiQty(dObj.refPo)} → ${formatOiQty(f.po[i])} (${dObj.dPe >= 0 ? '+' : ''}${formatOiQty(dObj.dPe)})</div>`;
+        }
 
         tooltip.innerHTML = `
             <div style="font-weight:bold; color:#ffd600; border-bottom:1px solid #334155; padding-bottom:4px; margin-bottom:5px; display:flex; justify-content:space-between;">
-                <span>Strike ${f.k[i]}</span>
+                <span>Strike ${f.k[i]}${f.k[i] === f.cw ? ' 🧱Call Γ' : ''}${f.k[i] === f.pw ? ' 🛡️Put Γ' : ''}</span>
                 <span style="color:#94a3b8; font-size:10px;">Spot: ${f.sp}</span>
             </div>
             <div style="margin-bottom:5px;">
                 <div style="color:#ff5252; font-weight:bold;">CALL (${f.k[i]}CE) <span style="color:${getQuadTagColor(qCe)};">[${qCe}]</span></div>
                 <div>Total OI: <strong>${formatOiQty(f.co[i])}</strong> &bull; Bar Δ: <strong>${f.cbd[i] >= 0 ? '+' : ''}${formatOiQty(f.cbd[i])}</strong> &bull; Ses Δ: <strong>${f.csd[i] >= 0 ? '+' : ''}${formatOiQty(f.csd[i])}</strong></div>
+                ${cmpLineCe}
                 <div>Bar Flow (Lots): <span style="color:#00e676;">Buy ${formatLotsShort(f.cb[i])}</span> / <span style="color:#ff1744;">Sell ${formatLotsShort(f.cs[i])}</span> (Net: ${ceNet >= 0 ? '+' : ''}${formatLotsShort(ceNet)})</div>
                 <div style="color:#94a3b8; font-size:10px;">Day Flow (Lots): Buy ${formatLotsShort(f.ccb[i])} / Sell ${formatLotsShort(f.ccs[i])} (Net: ${ceSesNet >= 0 ? '+' : ''}${formatLotsShort(ceSesNet)})</div>
             </div>
             <div>
                 <div style="color:#00e676; font-weight:bold;">PUT (${f.k[i]}PE) <span style="color:${getQuadTagColor(qPe)};">[${qPe}]</span></div>
                 <div>Total OI: <strong>${formatOiQty(f.po[i])}</strong> &bull; Bar Δ: <strong>${f.pbd[i] >= 0 ? '+' : ''}${formatOiQty(f.pbd[i])}</strong> &bull; Ses Δ: <strong>${f.psd[i] >= 0 ? '+' : ''}${formatOiQty(f.psd[i])}</strong></div>
+                ${cmpLinePe}
                 <div>Bar Flow (Lots): <span style="color:#e040fb;">Buy ${formatLotsShort(f.pb[i])}</span> / <span style="color:#00e5ff;">Sell ${formatLotsShort(f.ps[i])}</span> (Net: ${peNet >= 0 ? '+' : ''}${formatLotsShort(peNet)})</div>
                 <div style="color:#94a3b8; font-size:10px;">Day Flow (Lots): Buy ${formatLotsShort(f.pcb[i])} / Sell ${formatLotsShort(f.pcs[i])} (Net: ${peSesNet >= 0 ? '+' : ''}${formatLotsShort(peSesNet)})</div>
             </div>
@@ -1677,16 +1964,18 @@ function applyGexOverlayState() {
     }
     if (seriesGammaFlip) seriesGammaFlip.applyOptions({ visible: showGexOverlay });
     if (seriesGexHist) seriesGexHist.applyOptions({ visible: showGexOverlay });
+    if (seriesCallWall) seriesCallWall.applyOptions({ visible: showGexOverlay });
+    if (seriesPutWall) seriesPutWall.applyOptions({ visible: showGexOverlay });
     const btn = document.getElementById('btn-spot-gex-flip');
     if (btn) {
         if (showGexOverlay) {
-            btn.innerText = '⚡ GEX/Flip: ON';
+            btn.innerText = '⚡ GEX/Walls: ON';
             btn.classList.add('active');
             btn.style.color = '#00e5ff';
             btn.style.borderColor = '#00e5ff';
             btn.style.background = 'rgba(0, 229, 255, 0.15)';
         } else {
-            btn.innerText = '⚡ GEX/Flip: OFF';
+            btn.innerText = '⚡ GEX/Walls: OFF';
             btn.classList.remove('active');
             btn.style.color = '#888';
             btn.style.borderColor = '#444';
@@ -2332,9 +2621,11 @@ async function renderTvCharts(skipFetch = false) {
         seriesCandle.setData(data.candles || []);
         if (seriesSpotVwap) seriesSpotVwap.setData(data.spot_vwap || []);
 
-        // VWAP-style Gamma Flip Line & Signed Net GEX Strip on Spot Chart
+        // VWAP-style Gamma Flip Line, Call/Put Gamma Walls & Signed Net GEX Strip on Spot Chart
         const flipLineData = [];
         const gexHistData = [];
+        const callWallData = [];
+        const putWallData = [];
         if (data.strike_oi_frames && data.candles) {
             for (const c of data.candles) {
                 const fr = data.strike_oi_frames[String(c.time)];
@@ -2354,10 +2645,18 @@ async function renderTvCharts(skipFetch = false) {
                         color: gVal >= 0 ? 'rgba(0, 229, 255, 0.42)' : 'rgba(255, 145, 0, 0.48)',
                     });
                 }
+                if (fr.cw != null) {
+                    callWallData.push({ time: c.time, value: Number(fr.cw) });
+                }
+                if (fr.pw != null) {
+                    putWallData.push({ time: c.time, value: Number(fr.pw) });
+                }
             }
         }
         if (seriesGammaFlip) seriesGammaFlip.setData(flipLineData);
         if (seriesGexHist) seriesGexHist.setData(gexHistData);
+        if (seriesCallWall) seriesCallWall.setData(callWallData);
+        if (seriesPutWall) seriesPutWall.setData(putWallData);
 
         // Combined Options CVD
         if (data.delta) seriesOptDelta.setData(data.delta);
